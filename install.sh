@@ -21,6 +21,8 @@ step() { printf '\n== %s ==\n' "$1"; }
 
 # ---------- 1. 系统依赖 ----------
 step "检查系统依赖"
+# 用 uv/pip --user 装的工具落在 ~/.local/bin,很多终端默认没带这个目录
+export PATH="$HOME/.local/bin:$PATH"
 need_install=()
 command -v ffmpeg >/dev/null || need_install+=(ffmpeg)
 command -v yt-dlp >/dev/null || need_install+=(yt-dlp)
@@ -40,6 +42,8 @@ for dep in "${need_install[@]:-}"; do
   else
     if command -v uv >/dev/null && confirm "  运行 uv tool install yt-dlp?"; then
       uv tool install yt-dlp
+      # uv 把可执行文件放 ~/.local/bin,不在 PATH 里时下一步的检查会误判"仍不可用"
+      export PATH="$HOME/.local/bin:$PATH"
     elif command -v pip3 >/dev/null && confirm "  运行 pip3 install --user yt-dlp?"; then
       pip3 install --user yt-dlp
       export PATH="$HOME/.local/bin:$PATH"
@@ -121,5 +125,12 @@ cat <<'EOF'
 安装完成。下一步:
   .venv/bin/python run.py "<视频地址>"          # 单条
   .venv/bin/python batch.py "<url1>" "<url2>"  # 批量
+  python3 server.py                            # 可选:起本地服务给 Chrome 插件用
 首次运行会经 VM_HF_ENDPOINT 镜像下载 whisper 模型到 VM_HF_HOME(约几百 MB,只下一次)。
+Chrome 插件: chrome://extensions → 开发者模式 → 加载已解压的扩展程序 → 选 extension/
 EOF
+# yt-dlp 若经 uv 装到 ~/.local/bin,交互 shell 默认找不到它
+if command -v uv >/dev/null && [[ -x "$HOME/.local/bin/yt-dlp" ]] && ! command -v yt-dlp >/dev/null; then
+  echo
+  echo "提示: yt-dlp 在 ~/.local/bin,当前终端还找不到;跑一次 uv tool update-shell 或重开终端即可。"
+fi

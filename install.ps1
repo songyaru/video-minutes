@@ -17,24 +17,30 @@ function Confirm-Action($prompt) {
 
 # ---------- 1. 系统依赖 ----------
 Write-Host "`n== 检查系统依赖 =="
+# uv/pip --user 装的工具落在 %USERPROFILE%\.local\bin,新终端默认不认
+$env:Path = "$env:USERPROFILE\.local\bin;" + $env:Path
 $need = @()
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { $need += "ffmpeg" }
 if (-not (Get-Command yt-dlp -ErrorAction SilentlyContinue)) { $need += "yt-dlp" }
 foreach ($dep in $need) {
   Write-Host "缺少 $dep"
-  if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-    Write-Host "  未找到 winget,请手动安装 $dep 后重跑" -ForegroundColor Red
-    exit 1
-  }
+  $done = $false
   if (Confirm-Action "  运行 winget install $dep ?") {
     winget install $dep --accept-source-agreements --accept-package-agreements
-    # winget 装完当前会话的 PATH 可能没刷新,重读注册表里的 PATH
-    $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
-                [System.Environment]::GetEnvironmentVariable("Path", "User")
-  } else {
+    $done = $true
+  } elseif ($dep -eq "yt-dlp" -and (Get-Command uv -ErrorAction SilentlyContinue)) {
+    # 和 install.sh 对齐:没有 winget 时用 uv 装;uv 把可执行文件放 .local\bin,上面已加进 PATH
+    Write-Host "  未找到 winget,改用 uv tool install yt-dlp"
+    & uv tool install yt-dlp
+    $done = $true
+  }
+  if (-not $done) {
     Write-Host "  请手动安装 $dep 后重跑" -ForegroundColor Red
     exit 1
   }
+  # winget 装完当前会话的 PATH 可能没刷新,重读注册表里的 PATH
+  $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
+              [System.Environment]::GetEnvironmentVariable("Path", "User")
   if (-not (Get-Command $dep -ErrorAction SilentlyContinue)) {
     Write-Host "  $dep 仍不可用:请开新终端再重跑" -ForegroundColor Red
     exit 1
@@ -124,3 +130,7 @@ Write-Host @"
   .venv\Scripts\python.exe batch.py "<url1>" "<url2>"
 首次运行会经 VM_HF_ENDPOINT 镜像下载 whisper 模型到 VM_HF_HOME(约几百 MB,只下一次)。
 "@
+# yt-dlp 若经 uv 装到 .local\bin,当前终端还找不到它
+if ((Get-Command uv -ErrorAction SilentlyContinue) -and (Test-Path "$env:USERPROFILE\.local\bin\yt-dlp.exe")) {
+  Write-Host "`n提示: yt-dlp 在 %USERPROFILE%\.local\bin,当前终端还找不到;跑一次 uv tool update-shell 或重开终端即可。"
+}
