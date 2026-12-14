@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <title>视频纪要</title>
+    <style>
+      :root { --line: #e5e7eb; --muted: #6b7280; --blue: #266ef1; --green: #0f8a4d; --red: #c0392b; }
+      * { box-sizing: border-box; }
+      body {
+        width: 420px; margin: 0; padding: 14px;
+        font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+        font-size: 13px; color: #222; line-height: 1.6;
+      }
+      h1 { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+      .dot.on { background: var(--green); }
+      .dot.off { background: var(--red); }
+      .hint { color: var(--muted); font-size: 12px; }
+      input[type="text"], textarea {
+        width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px;
+        font: inherit; font-size: 12px; background: #fff;
+      }
+      textarea { resize: vertical; }
+      button {
+        font: inherit; font-size: 12px; padding: 6px 12px; border-radius: 6px;
+        border: 1px solid var(--line); background: #fff; cursor: pointer;
+      }
+      button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+      button:disabled { opacity: .5; cursor: default; }
+      .row { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+      /* 行内输入框要让位给按钮,按钮不许换行(否则"保存"会被挤成两行) */
+      .row input[type="text"] { flex: 1; width: auto; min-width: 0; }
+      .row button { flex: none; white-space: nowrap; }
+
+      .row.between { justify-content: space-between; }
+      .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-top: 10px; }
+      .card h2 { font-size: 13px; margin: 0 0 6px; }
+      .job { border-top: 1px solid var(--line); padding: 9px 0; }
+      .job:first-of-type { border-top: 0; }
+      .job .title { font-weight: 600; margin-bottom: 2px; }
+      .stages { display: flex; gap: 4px; margin: 6px 0 4px; }
+      .stage {
+        flex: 1; text-align: center; font-size: 11px; padding: 3px 0; border-radius: 4px;
+        background: #f3f4f6; color: var(--muted); border: 1px solid transparent;
+      }
+      .stage.done { background: #e8f4ec; color: var(--green); border-color: #cfe6d8; }
+      .stage.now { background: #eaf1fe; color: var(--blue); border-color: #cfe0fb; }
+      .tags { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+      .tag { font-size: 11px; color: var(--muted); background: #f3f4f6; border-radius: 4px; padding: 1px 6px; }
+      .tag.err { background: #fdecea; color: var(--red); }
+      .tag.ok { background: #e8f4ec; color: var(--green); }
+      a { color: var(--blue); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      .empty { color: var(--muted); text-align: center; padding: 14px 0; }
+      /* .row 的 display:flex 会盖掉 hidden 属性的默认隐藏,这里补回来 */
+      [hidden] { display: none !important; }
+      details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+      .fld { display: block; font-size: 12px; color: #444; margin: 8px 0 4px; }
+      pre { background: #f7f7f8; padding: 8px; border-radius: 6px; font-size: 11px; overflow: auto; max-height: 120px; }
+    </style>
+  </head>
+  <body>
+    <h1><span class="dot" id="dot"></span>视频纪要</h1>
+
+    <div class="row">
+      <input type="text" id="url" placeholder="视频地址(默认取当前标签页)" />
+    </div>
+    <div class="row between">
+      <span class="hint" id="page">—</span>
+      <button class="primary" id="go">生成纪要</button>
+    </div>
+
+    <div class="card">
+      <div class="row between">
+        <h2>本机服务</h2>
+        <span class="hint" id="srv">检测中…</span>
+      </div>
+      <div class="hint" id="srvHint" hidden></div>
+      <div class="row" id="srvCmdRow" hidden>
+        <code id="srvCmd" style="flex:1;font-size:12px;background:#f7f7f8;padding:6px 8px;border-radius:6px"></code>
+        <button id="copyCmd">复制命令</button>
+      </div>
+      <div class="row">
+        <input type="text" id="base" placeholder="http://127.0.0.1:8790" />
+        <button id="saveBase">保存</button>
+      </div>
+      <details>
+        <summary>切换模型(可选)</summary>
+        <label class="fld" for="ovEndpoint">接口地址</label>
+        <input type="text" id="ovEndpoint" />
+        <label class="fld" for="ovModel">模型 ID</label>
+        <div class="row">
+          <input type="text" id="ovModel" list="ovModels" />
+          <button id="fetchModels">自动填</button>
+          <datalist id="ovModels"></datalist>
+        </div>
+        <label class="fld" for="ovKey">密钥</label>
+        <input type="text" id="ovKey" />
+        <div class="row" style="margin-top:8px"><button id="saveOv">保存</button><span class="hint" id="ovMsg"></span></div>
+      </details>
+
+    </div>
+
+    <div class="card">
+      <div class="row between">
+        <h2>任务</h2>
+        <div>
+          <button id="pickRoot">设置目录</button>
+          <button id="openDir" title="打开纪要保存目录">打开目录</button>
+          <button id="clearJobs">清空</button>
+          <button id="refresh">刷新</button>
+        </div>
+      </div>
+      <div id="jobs"><div class="empty">还没有任务</div></div>
+    </div>
+
+    <script src="api.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>
