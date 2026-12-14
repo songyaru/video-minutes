@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+out/
+# 本地配置(含内网端点等),仓库只收 pipeline.env.example
+pipeline.env

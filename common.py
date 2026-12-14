@@ -1,0 +1,220 @@
+import base64
+import json
+import mimetypes
+import os
+import re
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def load_env(path=None):
+    path = path or os.path.join(HERE, "pipeline.env")
+    if not os.path.isfile(path):
+        return
+    for raw in open(path, encoding="utf-8"):
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        os.environ.setdefault(key.strip(), val.strip())
+
+
+def env(key, default=None):
+    val = os.environ.get(key)
+    if val is None or val == "":
+        return default if default is not None else ""
+    return val
+
+
+def num(key, default):
+    return float(env(key, str(default)))
+
+
+def work_dir_name(root, meta, url):
+    """视频工作目录名:标题净化;同名但不同视频(id 不同)时追加 BV id 防撞。"""
+    title = (meta.get("title") or "").strip()
+    safe = re.sub(r'[/\\:*?"<>|\n\r\t]', "_", title)
+    safe = re.sub(r"\s+", " ", safe).strip()[:80]
+    if not safe:
+        return os.path.join(root, re.sub(r"[^A-Za-z0-9._-]", "_", str(meta.get("id") or "video"))[:80])
+    cand = os.path.join(root, safe)
+    if os.path.isdir(cand):
+        old = read_json(os.path.join(cand, "video.json"), {})
+        old_id = str(old.get("id") or "")
+        # 只有"确实登记过别的视频"才防撞;失败运行留下的空目录直接复用,否则名字会莫名多一串 ID
+        if old_id and old_id != str(meta.get("id") or ""):
+            safe = f"{safe}_{meta.get('id') or 'video'}"
+    return os.path.join(root, safe)
+
+
+def sh(args, cwd=None, quiet=False, stdin=None):
+    cmd = [str(a) for a in args]
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, input=stdin)
+    if proc.returncode != 0 and not quiet:
+        raise SystemExit(f"命令执行失败: {' '.join(cmd)}\n{proc.stderr[-1500:]}")
+    return proc
+
+
+def clock(sec, short=False):
+    sec = max(0.0, float(sec))
+    h = int(sec // 3600)
+    m = int((sec % 3600) // 60)
+    s = sec % 60
+    if short:
+        s = int(s)
+        return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+    return f"{h}:{m:02d}:{s:05.2f}" if h else f"{m:02d}:{s:05.2f}"
+
+
+def read_json(path, default=None):
+    if not os.path.isfile(path):
+        return default
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def write_json(path, obj):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(obj, fh, ensure_ascii=False, indent=1)
+
+
+def data_uri(path):
+    mime = mimetypes.guess_type(path)[0] or "image/jpeg"
+    with open(path, "rb") as fh:
+        return f"data:{mime};base64,{base64.b64encode(fh.read()).decode()}"
+
+
+def _json_slice(text):
+    """从文本里取出第一个完整 JSON 对象的切片;失败抛 ValueError。"""
+    start = text.find("{")
+    if start < 0:
+        raise ValueError("回复里没有 JSON 对象")
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    raise ValueError("JSON 没有闭合")
+
+
+def _repair_json(text):
+    """模型偶尔吐坏 JSON:串内裸引号、尾逗号、相邻对象间缺逗号。严格解析失败后才用。"""
+    out = []
+    in_str = False
+    esc = False
+    for i, ch in enumerate(text):
+        if in_str:
+            if esc:
+                esc = False
+                out.append(ch)
+            elif ch == "\\":
+                esc = True
+                out.append(ch)
+            elif ch == '"':
+                j = i + 1
+                while j < len(text) and text[j] in " \t\r\n":
+                    j += 1
+                # 后面跟结构符才算字符串收尾,否则是串内裸引号,转义它
+                if j >= len(text) or text[j] in ",}]:":
+                    in_str = False
+                    out.append(ch)
+                else:
+                    out.append('\\"')
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+    text = "".join(out)
+    text = re.sub(r",(\s*[}\]])", r"\1", text)
+    text = re.sub(r"}(\s*){", r"},\1{", text)
+    return text
+
+
+def parse_json(text):
+    """从模型回复里取出第一个完整的 JSON 对象;严格解析失败先试宽松恢复。"""
+    try:
+        return json.loads(_json_slice(text), strict=False)
+    except ValueError:
+        return json.loads(_json_slice(_repair_json(text)), strict=False)
+
+
+class Endpoint:
+    """OpenAI 兼容的多模态推理端点(需支持图像输入)。"""
+
+    def __init__(self, base=None, model=None, key=None, timeout=None):
+        load_env()
+        self.base = (base or env("VM_ENDPOINT", "http://localhost:1234/v1")).rstrip("/")
+        self.model = model or env("VM_MODEL", "RadixArk/Qwen3.8-Flash-Next-NVFP4")
+        self.key = key or env("VM_API_KEY", "")
+        self.timeout = int(env("VM_TIMEOUT", "900"))
+        self.calls = 0
+        self.prompt_units = 0
+        # 推理模型默认会把输出预算花在链式推理上,纪要这种任务只要抄要点,所以按环境关掉它
+        self.off_thinking = env("VM_DISABLE_THINKING", "1") == "1"
+        self.last = {}
+
+    def chat(self, content, max_tokens=1500, temperature=0.2, retries=4):
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": content}],
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": False,
+        }
+        if self.off_thinking:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        body = json.dumps(payload).encode("utf-8")
+        last = None
+        for attempt in range(retries):
+            req = urllib.request.Request(
+                self.base + "/chat/completions", data=body, headers={"Content-Type": "application/json"}
+            )
+            if self.key:
+                req.add_header("Authorization", f"Bearer {self.key}")
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    j = json.load(resp)
+                self.calls += 1
+                usage = j.get("usage") or {}
+                self.prompt_units += int(usage.get("prompt_tokens") or 0)
+                self.last = {
+                    "prompt_tokens": usage.get("prompt_tokens"),
+                    "completion_tokens": usage.get("completion_tokens"),
+                    "reasoning_tokens": usage.get("reasoning_tokens"),
+                    "finish_reason": j["choices"][0].get("finish_reason"),
+                }
+                return (j["choices"][0]["message"]["content"] or "").strip()
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, KeyError) as err:
+                last = err
+                detail = ""
+                if isinstance(err, urllib.error.HTTPError):
+                    try:
+                        detail = err.read().decode("utf-8", "replace")[:300]
+                    except Exception:
+                        detail = ""
+                print(f"  ! 端点第 {attempt + 1} 次失败: {type(err).__name__} {err} {detail}", flush=True)
+                time.sleep(6 * (attempt + 1))
+        raise SystemExit(f"端点调用最终失败: {last}")

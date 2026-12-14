@@ -1,0 +1,4 @@
+faster-whisper==1.2.1
+# PyAV 15 起移除了 av.open 的 metadata_errors 参数,faster-whisper 1.2.1 仍然传它
+av<15
+requests
