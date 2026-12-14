@@ -29,8 +29,8 @@ video URL ─→ fetch (download + metadata) ─→ asr (local transcription)
 ## Requirements
 
 - Python 3.10-3.12 (newer versions may lack ctranslate2/onnxruntime wheels)
-- [ffmpeg](https://ffmpeg.org/) (frame extraction, thumbnails, audio track)
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) (must be on PATH)
+- [ffmpeg](https://ffmpeg.org/): for frame extraction, thumbnails and the audio track. **A system-level CLI tool, not installed into the venv** — install it separately: `brew install ffmpeg` (macOS) / `sudo apt install ffmpeg` (Linux)
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp): downloads the video from the source site; the pipeline invokes it as a command line tool. **Also not installed via the venv** — install it separately with `brew install yt-dlp` or `pipx install yt-dlp`; it is ready once you can run `yt-dlp` in a terminal
 - Python packages: `requirements.txt` (faster-whisper, av<15, requests)
 - An OpenAI-compatible multimodal model; image input is required
 
@@ -48,6 +48,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 # Windows (not verified on 
 Manual installation:
 
 ```bash
+brew install ffmpeg yt-dlp          # macOS; for Linux see the install commands under Requirements
 git clone <repo-url> && cd video-minutes
 uv venv --python 3.12 .venv        # or: python3.12 -m venv .venv
 uv pip install --python .venv/bin/python -r requirements.txt

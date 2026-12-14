@@ -29,8 +29,8 @@
 ## 依赖
 
 - Python 3.10-3.12(更新的版本 ctranslate2/onnxruntime 可能没有轮子)
-- [ffmpeg](https://ffmpeg.org/)(抽帧、缩略图、音轨)
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp)(取片;需在 PATH)
+- [ffmpeg](https://ffmpeg.org/):抽帧、缩略图、抽音轨用。**系统级命令,不装在 venv 里**,要单独装:`brew install ffmpeg`(macOS)/ `sudo apt install ffmpeg`(Linux)
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp):从源站把视频下载下来的工具,流水线靠命令行调用它。**同样不随 venv 安装**,要单独装:`brew install yt-dlp` 或 `pipx install yt-dlp`,装完终端里能直接敲 `yt-dlp` 就算好了
 - Python 包:`requirements.txt`(faster-whisper、av<15、requests)
 - 一个 OpenAI 兼容的多模态推理模型，要求支持图像输入
 
@@ -48,6 +48,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 # Windows(未在实机验�
 手动安装:
 
 ```bash
+brew install ffmpeg yt-dlp          # macOS;Linux 见上面依赖一节的安装命令
 git clone <repo-url> && cd video-minutes
 uv venv --python 3.12 .venv        # 或 python3.12 -m venv .venv
 uv pip install --python .venv/bin/python -r requirements.txt
