@@ -1,4 +1,6 @@
 faster-whisper==1.2.1
-# PyAV 15 起移除了 av.open 的 metadata_errors 参数,faster-whisper 1.2.1 仍然传它
-av<15
+# PyAV 15 起移除了 av.open 的 metadata_errors 参数,faster-whisper 1.2.1 仍然传它,必须 <15。
+# 钉死 14.2.0:14.x  newer 版本(如 14.4.0)在部分平台/Python 组合没有预编译轮子,
+# uv 不会回退版本、会直接源码编译失败;14.2.0 在 cp312 各平台有二进制轮子。
+av==14.2.0
 requests

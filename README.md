@@ -2,7 +2,7 @@
 
 输入一个或多个视频地址(B 站、YouTube 等 yt-dlp 支持的站点),自动产出**带时间戳的中文图文纪要**:语音转写与画面理解按时间顺序图文混排,关键帧内嵌、悬停显示对应文字,同时产出 Markdown 与自包含 HTML 阅读版。
 
-> Turn one or more video URLs into timestamped Chinese minutes: local speech-to-text plus a multimodal LLM's segment-wise visual understanding, interleaved chronologically with embedded keyframes, as Markdown and a self-contained HTML reading version.
+> 中文 | [English](README.en.md)
 
 ## 特性
 
@@ -33,9 +33,18 @@
 - [ffmpeg](https://ffmpeg.org/)(抽帧、缩略图、音轨)
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp)(取片;需在 PATH)
 - Python 包:`requirements.txt`(faster-whisper、av<15、requests)
-- 一个 OpenAI 兼容的多模态推理端点(支持图像输入)
+- 一个 OpenAI 兼容的多模态推理模型，要求支持图像输入
 
 ## 安装
+
+一键安装(检测系统依赖 → 建 venv → 装包 → 生成配置 → 冒烟测试,幂等可重跑):
+
+```bash
+bash install.sh                                      # macOS / Linux(已实测)
+powershell -ExecutionPolicy Bypass -File install.ps1 # Windows(未在实机验证)
+```
+
+手动安装:
 
 ```bash
 git clone <repo-url> && cd video-minutes
@@ -43,6 +52,8 @@ uv venv --python 3.12 .venv        # 或 python3.12 -m venv .venv
 uv pip install --python .venv/bin/python -r requirements.txt
 cp pipeline.env.example pipeline.env   # 按注释修改
 ```
+
+> Windows 说明:`install.ps1` 与 `install.sh` 逻辑对齐,但未经实机测试;中文输出若报错,设环境变量 `PYTHONIOENCODING=utf-8`;venv 的 Python 在 `.venv\Scripts\python.exe`。
 
 ## 配置
 
@@ -57,8 +68,6 @@ cp pipeline.env.example pipeline.env   # 按注释修改
 | `VM_VISION_GATE` / `VM_ASR_GATE` | 端点段级并发 / 本地 CPU 并发 |
 | `VM_WORK_ROOT` | 产物根目录 |
 | `VM_DEDUP*` | 页面去重开关与阈值 |
-
-推理模型若默认开启思考(输出预算被思考吃掉),设 `VM_DISABLE_THINKING=1`;不同服务端写法不同,常见为 `chat_template_kwargs.enable_thinking=false`。
 
 ## 使用
 
@@ -80,21 +89,12 @@ cp pipeline.env.example pipeline.env   # 按注释修改
     ├── video.json / asr.json / frames/ / segments/ / minutes.json ...
 ```
 
-断点续跑:任一阶段产物已存在即跳过;某条视频某阶段失败只记一笔,不拖别的 job。
-
 ## 站点说明
 
-- **B 站**:游客可取到 480p 左右;大会员画质需 `VM_COOKIES`。
+- **B 站**:游客可取到 480p 左右;大会员画质需 `VM_COOKIES` 把你的会员账号登录后的 cookies 复制进去。
 - **小红书**:`xhslink.com` 短链会跳登录页,需先解析出 `www.xiaohongshu.com/discovery/item/<笔记id>?xsec_token=...` 直链再喂;yt-dlp 有专属提取器、免登录可解析;小红书只给单一合流格式(无分离音视频轨),格式选择器已带兜底。
 - **其他**:任何 yt-dlp 支持的站点理论上都可以,画质与格式取决于源。
-- 部分平台的 AI 字幕可能与视频内容不符,本流水线一律以本地转写为准。
-
-## 已知局限
-
-- 转写速度受本地 CPU 限制(约为实时的 5-10 倍,视机器与模型而定)。
-- 小字号代码、密集公式、快速操作在抽帧宽度与间隔的限制下会被压平或跳过——这属于抽帧密度的极限,不是模型漏看;想更细就调小 `VM_FRAME_STEP`。
-- 视觉端点只吃图,不会替你把看不清的幻灯片补全,`unclear` 是特性不是缺陷。
-- 转写分段边界随 beam 变化:换 beam 必须整条重跑,旧时间戳不跨 beam 复用。
+- 部分平台的 AI 字幕可能与视频内容不符;本流水线不下载平台字幕,转写一律走本地 whisper。
 
 ## 免责声明
 
