@@ -29,8 +29,8 @@
 ## 依赖
 
 - Python 3.10-3.12(更新的版本 ctranslate2/onnxruntime 可能没有轮子)
-- [ffmpeg](https://ffmpeg.org/):抽帧、缩略图、抽音轨用。**系统级命令,不装在 venv 里**,要单独装:`brew install ffmpeg`(macOS)/ `sudo apt install ffmpeg`(Linux)
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp):从源站把视频下载下来的工具,流水线靠命令行调用它。**同样不随 venv 安装**,要单独装:`brew install yt-dlp` 或 `pipx install yt-dlp`,装完终端里能直接敲 `yt-dlp` 就算好了
+- [ffmpeg](https://ffmpeg.org/):抽帧、缩略图、抽音轨用。
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp):开源工具，从源站把视频下载下来的工具,流水线靠命令行调用它。
 - Python 包:`requirements.txt`(faster-whisper、av<15、requests)
 - 一个 OpenAI 兼容的多模态推理模型，要求支持图像输入
 

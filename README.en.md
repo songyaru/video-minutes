@@ -29,8 +29,8 @@ video URL ─→ fetch (download + metadata) ─→ asr (local transcription)
 ## Requirements
 
 - Python 3.10-3.12 (newer versions may lack ctranslate2/onnxruntime wheels)
-- [ffmpeg](https://ffmpeg.org/): for frame extraction, thumbnails and the audio track. **A system-level CLI tool, not installed into the venv** — install it separately: `brew install ffmpeg` (macOS) / `sudo apt install ffmpeg` (Linux)
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp): downloads the video from the source site; the pipeline invokes it as a command line tool. **Also not installed via the venv** — install it separately with `brew install yt-dlp` or `pipx install yt-dlp`; it is ready once you can run `yt-dlp` in a terminal
+- [ffmpeg](https://ffmpeg.org/): for frame extraction, thumbnails and the audio track.
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp): an open-source tool that downloads the video from the source site; the pipeline invokes it as a command line tool.
 - Python packages: `requirements.txt` (faster-whisper, av<15, requests)
 - An OpenAI-compatible multimodal model; image input is required
 
