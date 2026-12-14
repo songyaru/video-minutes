@@ -37,6 +37,8 @@ video URL ─→ fetch (download + metadata) ─→ asr (local transcription)
 
 ## Installation
 
+> **Or let an AI agent do it all**: hand your AI coding assistant (Qoder, Claude Code, Cursor, etc.) this repo's URL and say "install this repo and generate minutes for a test video" — it will follow this README to clone, run the install script, configure the endpoint, and do a trial run.
+
 One-shot install (checks system deps → creates venv → installs packages → generates config → smoke test; idempotent, safe to re-run):
 
 ```bash
