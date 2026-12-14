@@ -6,12 +6,11 @@ Turn one or more video URLs (Bilibili, YouTube, or any site yt-dlp supports) int
 
 ## Features
 
-- **Fully local speech-to-text**: faster-whisper runs offline (model weights downloaded once via an HF mirror).
-- **Visual understanding on your own endpoint**: any OpenAI-compatible multimodal model that accepts image input (local vLLM / llama.cpp / LM Studio etc. all work).
-- **Page dedup**: adaptive grayscale-difference threshold between adjacent frames; static scenes keep a single page, saving 2-3× tokens.
-- **Interleaved images & text with hover tooltips**: keyframe thumbnails and transcript/visual notes are merged on one timeline; hovering an image shows the full transcript sentences within that frame's display interval (title-attribute tooltip in Markdown, right-side tooltip in HTML).
-- **Batching with resource gates**: vision concurrency gate, ASR concurrency gate, disk watermark, per-job failure isolation, resumable runs.
-- **Honest uncertainty**: anything the model can't read clearly goes into an `unclear` list — no guessing, no fabrication.
+- **Fully local speech-to-text**: faster-whisper.
+- **Visual understanding via models**: any OpenAI-compatible model service that accepts image input (local vLLM / llama.cpp / LM Studio, online APIs, etc.).
+- **Page dedup**: adaptive grayscale-difference threshold between adjacent frames; static scenes keep a single page.
+- **Interleaved images & text with hover tooltips**: keyframe thumbnails and transcript/visual notes are merged on one timeline; hovering an image shows the full transcript sentences within that frame's display interval.
+- **Batching & resources**: vision concurrency, ASR concurrency, per-job failure isolation, resumable runs.
 
 ## Pipeline
 
