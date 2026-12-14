@@ -22,10 +22,16 @@ $env:Path = "$env:USERPROFILE\.local\bin;" + $env:Path
 $need = @()
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { $need += "ffmpeg" }
 if (-not (Get-Command yt-dlp -ErrorAction SilentlyContinue)) { $need += "yt-dlp" }
+if (-not (Get-Command whisper-cli -ErrorAction SilentlyContinue)) { $need += "whisper-cli" }
 foreach ($dep in $need) {
   Write-Host "缺少 $dep"
   $done = $false
-  if (Confirm-Action "  运行 winget install $dep ?") {
+  if ($dep -eq "whisper-cli") {
+    if (Confirm-Action "  运行 choco install whisper-cpp ?") {
+      choco install whisper-cpp -y
+      $done = $true
+    }
+  } elseif (Confirm-Action "  运行 winget install $dep ?") {
     winget install $dep --accept-source-agreements --accept-package-agreements
     $done = $true
   } elseif ($dep -eq "yt-dlp" -and (Get-Command uv -ErrorAction SilentlyContinue)) {
@@ -38,7 +44,7 @@ foreach ($dep in $need) {
     Write-Host "  请手动安装 $dep 后重跑" -ForegroundColor Red
     exit 1
   }
-  # winget 装完当前会话的 PATH 可能没刷新,重读注册表里的 PATH
+  # winget/choco 装完当前会话的 PATH 可能没刷新,重读注册表里的 PATH
   $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
               [System.Environment]::GetEnvironmentVariable("Path", "User")
   if (-not (Get-Command $dep -ErrorAction SilentlyContinue)) {
@@ -47,7 +53,7 @@ foreach ($dep in $need) {
   }
 }
 
-# ---------- 2. Python(3.10-3.12,更新版没有 ctranslate2/onnxruntime 轮子) ----------
+# ---------- 2. Python(3.10-3.12,更新版部分包没有轮子) ----------
 Write-Host "`n== 选择 Python =="
 $pyExe = $null
 $pyPre = @()
@@ -67,7 +73,7 @@ foreach ($c in $cands) {
   }
 }
 if (-not $pyExe) {
-  Write-Host "  需要 Python 3.10-3.12(更新的版本缺 ctranslate2/onnxruntime 轮子)" -ForegroundColor Red
+  Write-Host "  需要 Python 3.10-3.12(更新的版本部分包没有轮子)" -ForegroundColor Red
   Write-Host "  安装: winget install Python.Python.3.12" -ForegroundColor Red
   exit 1
 }
@@ -78,11 +84,11 @@ Write-Host "`n== 创建虚拟环境并安装依赖 =="
 $pyVenv = Join-Path ".venv" "Scripts\python.exe"
 $haveVenv = $false
 if (Test-Path $pyVenv) {
-  & $pyVenv -c "import faster_whisper" *> $null
+  & $pyVenv -c "import av, requests" *> $null
   $haveVenv = ($LASTEXITCODE -eq 0)
 }
 if ($haveVenv) {
-  Write-Host "  .venv 已装好 faster-whisper,跳过(要重装: Remove-Item -Recurse -Force .venv)"
+  Write-Host "  .venv 已装好依赖,跳过(要重装: Remove-Item -Recurse -Force .venv)"
 } else {
   if (-not (Test-Path ".venv")) {
     & $pyExe @pyPre -m venv .venv
@@ -109,7 +115,8 @@ if (Test-Path "pipeline.env") {
 
 # ---------- 5. 冒烟测试 ----------
 Write-Host "`n== 冒烟测试 =="
-& $pyVenv -c "import faster_whisper, av, requests; print('  Python 包导入 OK')"
+& $pyVenv -c "import av, requests; print('  Python 包导入 OK')"
+if (Get-Command whisper-cli -ErrorAction SilentlyContinue) { Write-Host "  whisper-cli 就绪" } else { Write-Host "  警告: whisper-cli 未找到,ASR 阶段会失败" -ForegroundColor Yellow }
 $epLine = Select-String -Path "pipeline.env" -Pattern '^VM_ENDPOINT=' | Select-Object -First 1
 if ($epLine) {
   $ep = $epLine.Line.Split("=", 2)[1].Trim()
@@ -128,7 +135,9 @@ Write-Host @"
 安装完成。下一步:
   .venv\Scripts\python.exe run.py "<视频地址>"
   .venv\Scripts\python.exe batch.py "<url1>" "<url2>"
-首次运行会经 VM_HF_ENDPOINT 镜像下载 whisper 模型到 VM_HF_HOME(约几百 MB,只下一次)。
+首次运行需要下载 whisper GGML 模型(约几百 MB):
+  New-Item -ItemType Directory -Force -Path "$HOME\models\whisper.cpp"
+  Invoke-WebRequest -Uri "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-small.bin" -OutFile "$HOME\models\whisper.cpp\ggml-small.bin"
 "@
 # yt-dlp 若经 uv 装到 .local\bin,当前终端还找不到它
 if ((Get-Command uv -ErrorAction SilentlyContinue) -and (Test-Path "$env:USERPROFILE\.local\bin\yt-dlp.exe")) {

@@ -26,6 +26,7 @@ export PATH="$HOME/.local/bin:$PATH"
 need_install=()
 command -v ffmpeg >/dev/null || need_install+=(ffmpeg)
 command -v yt-dlp >/dev/null || need_install+=(yt-dlp)
+command -v whisper-cli >/dev/null || need_install+=(whisper-cli)
 
 for dep in "${need_install[@]:-}"; do
   [[ -z "$dep" ]] && continue
@@ -39,7 +40,7 @@ for dep in "${need_install[@]:-}"; do
       echo "  请手动安装 ffmpeg 后重跑: https://ffmpeg.org/download.html" >&2
       exit 1
     fi
-  else
+  elif [[ "$dep" == yt-dlp ]]; then
     if command -v uv >/dev/null && confirm "  运行 uv tool install yt-dlp?"; then
       uv tool install yt-dlp
       # uv 把可执行文件放 ~/.local/bin,不在 PATH 里时下一步的检查会误判"仍不可用"
@@ -51,15 +52,27 @@ for dep in "${need_install[@]:-}"; do
       echo "  请手动安装 yt-dlp 后重跑: https://github.com/yt-dlp/yt-dlp#installation" >&2
       exit 1
     fi
+  elif [[ "$dep" == whisper-cli ]]; then
+    if command -v brew >/dev/null && confirm "  运行 brew install whisper-cpp?"; then
+      brew install whisper-cpp
+    elif command -v apt-get >/dev/null && confirm "  运行 sudo apt-get install -y whisper.cpp?"; then
+      sudo apt-get install -y whisper.cpp
+    else
+      echo "  请手动安装 whisper-cli 后重跑:" >&2
+      echo "    macOS:  brew install whisper-cpp" >&2
+      echo "    Linux:  从源码编译 https://github.com/ggml-org/whisper.cpp" >&2
+      echo "    Windows: choco install whisper-cpp" >&2
+      exit 1
+    fi
   fi
   command -v "$dep" >/dev/null || {
     echo "  $dep 仍不可用:装完可能需要重开终端,或把脚本目录加入 PATH" >&2
     exit 1
   }
 done
-echo "系统依赖就绪: ffmpeg、yt-dlp $(yt-dlp --version 2>/dev/null | head -1)"
+echo "系统依赖就绪: ffmpeg、yt-dlp $(yt-dlp --version 2>/dev/null | head -1)、whisper-cli $(whisper-cli --version 2>&1 | head -1 || echo ok)"
 
-# ---------- 2. Python 版本(3.10-3.12,更新版没有 ctranslate2/onnxruntime 轮子) ----------
+# ---------- 2. Python 版本(3.10-3.12,更新版部分包没有轮子) ----------
 step "选择 Python"
 PYBIN=""
 for cand in python3.12 python3.11 python3.10; do
@@ -74,8 +87,8 @@ echo "  ${PYBIN:-由 uv 解析 3.12} 可用$(command -v uv >/dev/null && echo ',
 
 # ---------- 3. venv + Python 包(幂等) ----------
 step "创建虚拟环境并安装依赖"
-if [[ -x .venv/bin/python ]] && .venv/bin/python -c "import faster_whisper" 2>/dev/null; then
-  echo "  .venv 已装好 faster-whisper,跳过(要重装: rm -rf .venv 后重跑)"
+if [[ -x .venv/bin/python ]] && .venv/bin/python -c "import av, requests" 2>/dev/null; then
+  echo "  .venv 已装好依赖,跳过(要重装: rm -rf .venv 后重跑)"
 elif command -v uv >/dev/null; then
   # 上次装一半失败会留下空 .venv:存在就复用,别重建
   [[ -x .venv/bin/python ]] || uv venv --python 3.12 .venv
@@ -110,7 +123,8 @@ fi
 
 # ---------- 5. 冒烟测试 ----------
 step "冒烟测试"
-.venv/bin/python -c "import faster_whisper, av, requests; print('  Python 包导入 OK')"
+.venv/bin/python -c "import av, requests; print('  Python 包导入 OK')"
+command -v whisper-cli >/dev/null && echo "  whisper-cli 就绪" || echo "  警告: whisper-cli 未找到,ASR 阶段会失败"
 ep=$(grep -E '^VM_ENDPOINT=' pipeline.env | cut -d= -f2-)
 if [[ -n "$ep" ]] && command -v curl >/dev/null; then
   if curl -s -m 5 -o /dev/null "${ep%/}/models"; then
@@ -126,7 +140,9 @@ cat <<'EOF'
   .venv/bin/python run.py "<视频地址>"          # 单条
   .venv/bin/python batch.py "<url1>" "<url2>"  # 批量
   python3 server.py                            # 可选:起本地服务给 Chrome 插件用
-首次运行会经 VM_HF_ENDPOINT 镜像下载 whisper 模型到 VM_HF_HOME(约几百 MB,只下一次)。
+首次运行需要下载 whisper GGML 模型(约几百 MB):
+  mkdir -p ~/models/whisper.cpp
+  curl -L -o ~/models/whisper.cpp/ggml-small.bin "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-small.bin"
 Chrome 插件: chrome://extensions → 开发者模式 → 加载已解压的扩展程序 → 选 extension/
 EOF
 # yt-dlp 若经 uv 装到 ~/.local/bin,交互 shell 默认找不到它

@@ -67,7 +67,8 @@ def main():
     if not frames.get("frames"):
         raise SystemExit("frames.json 里没有帧,先跑 frames.py")
     if not asr.get("segments"):
-        raise SystemExit("asr.json 里没有句子,先跑 asr.py")
+        # 纯音乐/无人声的片子转写为空是正常结果,不该把整条判死;这种片子只出画面纪要
+        print("警告: asr.json 里没有句子(可能是纯音乐或无人声),本次只按画面出纪要")
     if env("VM_DEDUP", "1") == "1":
         kept = [f for f in frames["frames"] if f.get("keep", True)]
         if kept and len(kept) < len(frames["frames"]):
@@ -119,8 +120,12 @@ def main():
             content.append({"type": "text", "text": f"帧 {k}/{len(chosen)}  at_s={frame['t_s']}  at={frame['clock']}"})
             content.append({"type": "image_url", "image_url": {"url": data_uri(os.path.join(work, "frames", frame["file"]))}})
 
-        trans = "\n".join(f"[{s['start']:.0f}s {clock(s['start'], short=True)}] {s['text']}" for s in item["asr"])
-        content.append({"type": "text", "text": f"该段语音转写(共 {len(item['asr'])} 行):\n{trans}\n\n现在开始,只输出 JSON。"})
+        if item["asr"]:
+            trans = "\n".join(f"[{s['start']:.0f}s {clock(s['start'], short=True)}] {s['text']}" for s in item["asr"])
+            trans_block = f"该段语音转写(共 {len(item['asr'])} 行):\n{trans}"
+        else:
+            trans_block = "该段语音转写为空(全片可能无人声或只有音乐),points 只依据画面与帧标注给出,不要编造说话内容。"
+        content.append({"type": "text", "text": trans_block + "\n\n现在开始,只输出 JSON。"})
 
         t0 = time.time()
         try:

@@ -29,7 +29,7 @@ def main():
     ap.add_argument("--work", help="工作目录,默认 out/<视频id>/")
     ap.add_argument("--seg", help="每段秒数,覆盖 VM_SEGMENT_SEC")
     ap.add_argument("--step", help="抽帧间隔秒数,覆盖 VM_FRAME_STEP")
-    ap.add_argument("--asr-model", help="faster-whisper 模型名,如 small/medium/base")
+    ap.add_argument("--asr-model", help="whisper GGML 模型名,如 small/medium/base")
     ap.add_argument("--asr-beam", help="转写 beam,1 最快,5 最稳")
     ap.add_argument("--max-height", help="yt-dlp 画面上限,默认 480")
     ap.add_argument("--only", type=int, help="只重跑某一段的视觉纪要(需要 --work)")

@@ -5,3 +5,5 @@ __pycache__/
 out/
 # 本地配置(含内网端点等),仓库只收 pipeline.env.example
 pipeline.env
+# 本地服务记住的任务表
+.server-state.json

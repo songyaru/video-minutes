@@ -1,0 +1,517 @@
+"""给浏览器插件用的本地小服务:收视频地址 -> 起流水线 -> 回报进度 -> 送纪要。
+
+只用标准库,不进 requirements;跑法: python3 server.py  (默认 127.0.0.1:8790)
+真正的重活还是 batch.py 干的,这里只做排队、进度探测和产物投递。
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from common import HERE, env, load_env, read_json, sh
+
+STATE_FILE = os.path.join(HERE, ".server-state.json")
+STAGES = ["fetch", "frames", "asr", "vlm", "report"]
+STAGE_CN = {"fetch": "取片", "frames": "抽帧", "asr": "转写", "vlm": "视觉纪要", "report": "汇总"}
+
+
+def work_root():
+    """生效的产物目录:插件里的覆盖优先,否则 pipeline.env / 默认值。"""
+    ov = (store.config.get("overrides") or {}).get("VM_WORK_ROOT")
+    return os.path.expanduser(ov or env("VM_WORK_ROOT", "~/video-minutes"))
+
+
+def alt_roots():
+    """换过目录后旧产物还在老地方,列纪要/取文件时要回退去找。"""
+    root = work_root()
+    return [r for r in (store.config.get("alt_roots") or []) if r != root]
+
+
+class Store:
+    """任务表落盘,进程重启后插件还能看到历史任务。"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.jobs = []
+        self.config = {}
+        try:
+            with open(STATE_FILE, encoding="utf-8") as fh:
+                data = json.load(fh)
+            self.jobs = data.get("jobs") or []
+            self.config = data.get("config") or {}
+        except (OSError, ValueError):
+            pass
+
+    def save(self):
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"jobs": self.jobs, "config": self.config}, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, STATE_FILE)
+
+    def add(self, job):
+        with self.lock:
+            self.jobs.insert(0, job)
+            del self.jobs[200:]
+            self.save()
+
+    def update(self, job_id, **fields):
+        with self.lock:
+            for job in self.jobs:
+                if job["id"] == job_id:
+                    job.update(fields)
+                    break
+            self.save()
+
+    def get(self, job_id):
+        with self.lock:
+            return next((j for j in self.jobs if j["id"] == job_id), None)
+
+    def remove(self, job_id):
+        with self.lock:
+            self.jobs = [j for j in self.jobs if j["id"] != job_id]
+            self.save()
+
+    def clear_finished(self):
+        """清空只动已结束的;在跑的删了记录会让流水线成孤儿,留着。"""
+        with self.lock:
+            before = len(self.jobs)
+            self.jobs = [j for j in self.jobs if j["status"] in ("queued", "running")]
+            self.save()
+            return before - len(self.jobs)
+
+
+store = Store()
+# 任务 id -> 流水线进程,取消任务要靠它
+procs = {}
+procs_lock = threading.Lock()
+
+
+def kill_job(job_id):
+    with procs_lock:
+        proc = procs.get(job_id)
+    if not proc or proc.poll() is not None:
+        return False
+    # batch.py 会再起 fetch/asr/vlm 子进程,杀进程组才不留孤儿
+    try:
+        os.killpg(os.getpgid(proc.pid), 15)
+    except (ProcessLookupError, PermissionError):
+        proc.terminate()
+    return True
+
+
+def inside(root, path):
+    """目录穿越防护:规范化后必须仍在 root 之内。"""
+    root = os.path.realpath(root)
+    path = os.path.realpath(path)
+    return path == root or path.startswith(root + os.sep)
+
+
+def probe(work):
+    """按工作目录里落盘的产物推阶段进度(流水线每阶段都是先落盘再算完成)。"""
+    done = []
+    if os.path.isfile(os.path.join(work, "video.json")):
+        done.append("fetch")
+    if os.path.isfile(os.path.join(work, "frames", "frames.json")):
+        done.append("frames")
+    if os.path.isfile(os.path.join(work, "asr.json")):
+        done.append("asr")
+    seg_dir = os.path.join(work, "segments")
+    if os.path.isdir(seg_dir) and glob_count(seg_dir, "seg_*.json") > 0:
+        done.append("vlm")
+    if os.path.isfile(os.path.join(work, "minutes.md")):
+        done.append("report")
+    return done
+
+
+def glob_count(directory, pattern):
+    return len([n for n in os.listdir(directory) if re.fullmatch(pattern, n)])
+
+
+def resolve_work(root, vid):
+    """按 video.json 里登记的 id 找回流水线真正建的工作目录。
+
+    目录名来自视频标题,而标题要等 fetch 跑完才有,所以不能提前算;
+    预算一次然后盯着它看会永远看不到产物。
+    """
+    if not vid:
+        return None
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return None
+    for name in names:
+        path = os.path.join(root, name)
+        meta = os.path.join(path, "video.json")
+        if not os.path.isdir(path) or not os.path.isfile(meta):
+            continue
+        data = read_json(meta, {})
+        if str(data.get("id") or "") == str(vid):
+            return path
+    return None
+
+
+def minutes_of(work, root=None):
+    """终稿落在工作目录根下:<根>/<视频名>.md 与 .html,图片指向同名目录。"""
+    name = os.path.basename(work)
+    root = root or work_root()
+    md = os.path.join(root, name + ".md")
+    html = os.path.join(root, name + ".html")
+    return {"name": name, "md": md if os.path.isfile(md) else None, "html": html if os.path.isfile(html) else None}
+
+
+def list_minutes(limit=60):
+    rows, seen = [], set()
+    for root in [work_root()] + alt_roots():
+        if not os.path.isdir(root):
+            continue
+        for name in os.listdir(root):
+            path = os.path.join(root, name)
+            if not name.endswith(".html") or not os.path.isfile(path) or name in seen:
+                continue
+            seen.add(name)
+            rows.append({"name": name[:-5], "mtime": os.path.getmtime(path), "size": os.path.getsize(path)})
+    rows.sort(key=lambda r: -r["mtime"])
+    return rows[:limit]
+
+
+def worker(job):
+    url = job["url"]
+    job_id = job["id"]
+    store.update(job_id, status="running", message="取元数据…", started_at=time.time())
+    try:
+        meta = json.loads(sh(["yt-dlp", "-j", "--no-playlist", url]).stdout)
+    except SystemExit as err:
+        store.update(job_id, status="error", message=f"取元数据失败: {err}")
+        return
+    vid = str(meta.get("id") or "")
+    # 目录中途被改也不影响本任务的进度探测与终稿定位
+    root = work_root()
+    store.update(
+        job_id,
+        title=meta.get("title") or url,
+        duration=meta.get("duration"),
+        channel=meta.get("uploader") or meta.get("uploader_id"),
+        site=meta.get("extractor_key"),
+        video_id=vid,
+    )
+
+    cmd = [sys.executable, os.path.join(HERE, "batch.py"), url]
+    env_extra = {k: str(v) for k, v in (store.config.get("overrides") or {}).items() if v}
+    merged = dict(os.environ)
+    merged.update(env_extra)
+    proc = subprocess.Popen(
+        cmd, cwd=HERE, env=merged, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True
+    )
+    with procs_lock:
+        procs[job_id] = proc
+    store.update(job_id, pid=proc.pid)
+
+    last_save = 0.0
+    work = None
+    while proc.poll() is None:
+        time.sleep(2)
+        if (store.get(job_id) or {}).get("status") == "canceled":
+            kill_job(job_id)
+            break
+        work = resolve_work(root, vid)
+        elapsed = time.time() - job["started_at"]
+        if time.time() - last_save > 1.5:
+            done = probe(work) if work else []
+            store.update(
+                job_id,
+                work=work,
+                stages={s: (s in done) for s in STAGES},
+                elapsed_s=round(elapsed),
+                minutes=minutes_of(work, root) if work else {},
+            )
+            last_save = time.time()
+
+    with procs_lock:
+        procs.pop(job_id, None)
+    if (store.get(job_id) or {}).get("status") == "canceled":
+        return
+
+    work = resolve_work(root, vid)
+    done = probe(work) if work else []
+    elapsed = round(time.time() - job["started_at"])
+    code = proc.returncode
+    ok = code == 0 and "report" in done
+    missing = [s for s in STAGES if s not in done]
+    store.update(
+        job_id,
+        status="done" if ok else "error",
+        work=work,
+        stages={s: (s in done) for s in STAGES},
+        elapsed_s=elapsed,
+        minutes=minutes_of(work, root) if work else {},
+        exit_code=code,
+        log_tail=tail(proc),
+        message="纪要已生成" if ok else f"停在{'/'.join(STAGE_CN[s] for s in missing) or '未知环节'}(退出码 {code})",
+        finished_at=time.time(),
+    )
+
+
+def tail(proc):
+    """留最后几行输出,插件里排查失败用;流水线整段输出可能很长,只取尾部。"""
+    try:
+        text = proc.stdout.read() or ""
+    except (OSError, ValueError):
+        return ""
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    return "\n".join(lines[-12:])
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "video-minutes/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "content-type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Cache-Control", "no-store")
+
+    def _send(self, code, body=b"", ctype="application/json; charset=utf-8"):
+        self.send_response(code)
+        self._cors()
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def _body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return {}
+
+    def do_OPTIONS(self):
+        self._send(204)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        route, query = parsed.path, urllib.parse.parse_qs(parsed.query)
+
+        if route in ("/ping", "/health"):
+            self._json({"ok": True, "work_root": work_root(), "python": sys.version.split()[0], "repo": HERE})
+            return
+        if route == "/config":
+            self._json(
+                {
+                    "endpoint": env("VM_ENDPOINT"),
+                    "model": env("VM_MODEL"),
+                    "work_root": work_root(),
+                    "overrides": store.config.get("overrides") or {},
+                    "asr": {"model": env("VM_ASR_MODEL"), "beam": env("VM_ASR_BEAM"), "engine": "whisper.cpp"},
+                }
+            )
+            return
+        if route == "/jobs":
+            self._json({"jobs": store.jobs})
+            return
+        if route == "/minutes":
+            self._json({"minutes": list_minutes()})
+            return
+        if route.startswith("/file/"):
+            return self._serve_minutes_file(route[len("/file/"):])
+        self._json({"error": "no such route"}, 404)
+
+    def do_POST(self):
+        route = urllib.parse.urlparse(self.path).path
+        if route == "/jobs":
+            return self._post_job()
+        if route == "/config":
+            return self._post_config()
+        if route == "/open-dir":
+            root = work_root()
+            os.makedirs(root, exist_ok=True)
+            open_in_file_manager(root)
+            return self._json({"ok": True, "path": root})
+        if route == "/pick-dir":
+            path, err = pick_folder()
+            if err:
+                return self._json({"error": err}, 500)
+            if not path:
+                return self._json({"canceled": True})
+            os.makedirs(os.path.expanduser(path), exist_ok=True)
+            return self._json({"ok": True, "path": path})
+        self._json({"error": "no such route"}, 404)
+
+    def do_DELETE(self):
+        route = urllib.parse.urlparse(self.path).path
+        if route == "/jobs":
+            return self._json({"removed": store.clear_finished()})
+        if not route.startswith("/jobs/"):
+            return self._json({"error": "no such route"}, 404)
+        job_id = route[len("/jobs/") :]
+        if not store.get(job_id):
+            return self._json({"error": "没有这个任务"}, 404)
+        kill_job(job_id)  # 还在跑的先停进程,再删记录
+        store.remove(job_id)
+        self._json({"ok": True})
+
+    def _post_config(self):
+        # 合并语义:各保存按钮只动自己那几项,传空串等于清除该项
+        body = self._body()
+        incoming = {k: v for k, v in (body.get("overrides") or {}).items() if re.fullmatch(r"VM_[A-Z0-9_]+", k)}
+        ov = store.config.setdefault("overrides", {})
+        old_root = work_root()
+        for k, v in incoming.items():
+            v = (v or "").strip()
+            if v:
+                ov[k] = v
+            else:
+                ov.pop(k, None)
+        if "VM_WORK_ROOT" in incoming:
+            new_root = work_root()
+            if new_root != old_root:
+                roots = store.config.setdefault("alt_roots", [])
+                if old_root not in roots:
+                    roots.append(old_root)
+            if ov.get("VM_WORK_ROOT"):
+                os.makedirs(os.path.expanduser(ov["VM_WORK_ROOT"]), exist_ok=True)
+        store.save()
+        self._json({"ok": True, "overrides": ov, "work_root": work_root()})
+
+    def _post_job(self):
+        body = self._body()
+        url = (body.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            return self._json({"error": "需要一个 http/https 视频地址"}, 400)
+        job_id = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+        existing = store.get(job_id)
+        if existing and existing["status"] in ("queued", "running"):
+            return self._json({"id": job_id, "job": existing, "duplicate": True})
+        job = {
+            "id": job_id,
+            "url": url,
+            "status": "queued",
+            "message": "排队中",
+            "title": body.get("title") or url,
+            "stages": {s: False for s in STAGES},
+            "elapsed_s": 0,
+            "created_at": time.time(),
+            "started_at": 0.0,
+        }
+        store.add(job)
+        threading.Thread(target=runner_once, args=(job_id,), daemon=True).start()
+        self._json({"id": job_id, "job": job})
+
+    def _serve_minutes_file(self, rel):
+        """当前目录找不到就去历史目录找:换过保存目录后旧纪要的链接不能断。"""
+        for root in [work_root()] + alt_roots():
+            target = os.path.normpath(os.path.join(root, urllib.parse.unquote(rel)))
+            if inside(root, target) and os.path.isfile(target):
+                return self._send_bytes(target)
+        return self._json({"error": "文件不存在"}, 404)
+
+    def _send_bytes(self, target):
+        ctype = {
+            ".html": "text/html; charset=utf-8",
+            ".md": "text/markdown; charset=utf-8",
+            ".json": "application/json; charset=utf-8",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".webp": "image/webp",
+        }.get(os.path.splitext(target)[1].lower(), "application/octet-stream")
+        with open(target, "rb") as fh:
+            data = fh.read()
+        self._send(200, data, ctype)
+
+
+def pick_folder(timeout=300):
+    """原生文件夹选择框。浏览器扩展自己弹不了系统对话框,由本地服务代劳。
+
+    返回 (路径, 错误);用户取消时路径与错误都为 None。
+    """
+    if sys.platform == "darwin":
+        cmd = ["osascript", "-e", 'POSIX path of (choose folder with prompt "选择纪要保存目录")']
+    elif os.name == "nt":
+        cmd = [
+            "powershell", "-NoProfile", "-STA", "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            "$d.Description = '选择纪要保存目录'; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }",
+        ]
+    else:
+        cmd = ["zenity", "--file-selection", "--directory", "--title=选择纪要保存目录"]
+    if not shutil.which(cmd[0]):
+        return None, "这个系统上没有可用的文件夹选择框(zenity 未安装?)"
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "选目录超时了"
+    path = (proc.stdout or "").strip()
+    if proc.returncode != 0:
+        return None, None
+    return path, None
+
+
+def open_in_file_manager(path):
+    """让系统文件管理器打开产物目录;只从服务端配置取路径,不接受外部传入。"""
+    if sys.platform == "darwin":
+        cmd = ["open", path]
+    elif os.name == "nt":
+        cmd = ["explorer", path]
+    else:
+        cmd = ["xdg-open", path]
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def runner_once(job_id):
+    """每条任务单独一个线程,批量并发交给 batch.py 自己的闸。"""
+    job = store.get(job_id)
+    if not job:
+        return
+    try:
+        worker(job)
+    except Exception as err:
+        store.update(job_id, status="error", message=f"服务内部错误: {type(err).__name__} {err}")
+
+
+def main():
+    load_env()
+    ap = argparse.ArgumentParser(description="video-minutes 本地服务(给浏览器插件用)")
+    ap.add_argument("--port", type=int, default=int(env("VM_SERVER_PORT", "8790")))
+    ap.add_argument("--host", default=env("VM_SERVER_HOST", "127.0.0.1"))
+    args = ap.parse_args()
+
+    root = work_root()
+    os.makedirs(root, exist_ok=True)
+    for tool in ("yt-dlp", "ffmpeg"):
+        if not shutil.which(tool):
+            print(f"警告: 找不到 {tool},先跑 install.sh 或手动安装", flush=True)
+
+    httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"video-minutes 服务: http://{args.host}:{args.port}  产物目录 {root}", flush=True)
+    print("插件在扩展设置里填这个地址即可;Ctrl-C 退出", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已退出", flush=True)
+
+
+if __name__ == "__main__":
+    main()

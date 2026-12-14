@@ -259,7 +259,7 @@ def write_markdown(path, payload, asr, meta, frames):
     add("")
     add(f"- 来源: {payload['url']}")
     add(f"- 作者: {payload['channel']}   时长: {payload['duration_clock']}")
-    add(f"- 语音转写: 本地 faster-whisper {payload['asr'].get('model')}({payload['asr'].get('device')}),用 {payload['asr'].get('elapsed_s')}s,实时率 {payload['asr'].get('rtf')}")
+    add(f"- 语音转写: 本地 {payload['asr'].get('model')},用 {payload['asr'].get('elapsed_s')}s,实时率 {payload['asr'].get('rtf')}")
     add(f"- 画面理解: 局域网端点 {payload['vision'].get('endpoint')} 上的 {payload['vision'].get('model')}")
     add(f"- 抽帧: 每 {payload['vision'].get('frames_step_s')}s 一帧,宽度 {payload['vision'].get('scale_width')},共 {payload['vision'].get('frames_total')} 帧")
     add(f"- 端点调用: {payload['vision'].get('calls')} 次(含重跑段),输入 token 合计 {payload['vision'].get('prompt_tokens_total')}")
@@ -330,6 +330,8 @@ def write_markdown(path, payload, asr, meta, frames):
     add("- 关键帧缩略图悬停气泡(md 的 title 属性)与 HTML 版悬停气泡的内容都是该帧显示区间(本帧时刻到下一帧时刻)内完整转写的原句;md 气泡字体由渲染器决定改不了,HTML 版气泡在图片右侧、字体与正文一致。")
     add(f"- 语音行自带 mm:ss,画面行自带抽帧时刻;两者都指向同一条绝对时间轴,可直接跳转原片复核。")
     add(f"- 视觉端点只吃图,不会替你把看不清的幻灯片补全,所以 unclear 是特性不是缺陷。")
+    if not (asr.get("segments") or []):
+        add("- 本条转写为空(无人声或纯音乐),纪要只含画面信息,没有语音行。")
     add("")
     add("## 附录:带时间戳的完整转写")
     add("")

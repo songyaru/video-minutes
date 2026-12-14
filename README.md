@@ -6,11 +6,12 @@
 
 ## 特性
 
-- **纯本地语音转写**:faster-whisper。
+- **纯本地语音转写**:whisper.cpp(GPU 加速:Metal/CUDA/Vulkan 自动启用)。
 - **画面理解走模型**:任何 OpenAI 兼容、支持图像输入的模型服务(本地 vLLM/llama.cpp/LM Studio/在线模型等均可)。
 - **页面去重**:相邻帧灰度差分自适应阈值,静态画面只留一页。
 - **图文混排 + 悬停气泡**:关键帧缩略图按时间轴与语音/画面文本混排;悬停图片显示该帧显示区间内的完整转写原句。
 - **批量与资源**:支持视觉并发、ASR 并发、失败隔离、断点续跑。
+- **浏览器插件**:`extension/` 里带一个 Chrome 扩展,在视频页点一下就排队生成,跑完弹通知直接打开纪要。
 
 ## 流程
 
@@ -28,10 +29,11 @@
 
 ## 依赖
 
-- Python 3.10-3.12(更新的版本 ctranslate2/onnxruntime 可能没有轮子)
+- Python 3.10-3.12
 - [ffmpeg](https://ffmpeg.org/):抽帧、缩略图、抽音轨用。
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp):开源工具，从源站把视频下载下来的工具,流水线靠命令行调用它。
-- Python 包:`requirements.txt`(faster-whisper、av<15、requests)
+- [whisper-cli](https://github.com/ggml-org/whisper.cpp):本地语音转写,GPU 加速(Metal/CUDA/Vulkan)。macOS: `brew install whisper-cpp`;Linux/Windows 见项目说明。
+- Python 包:`requirements.txt`(av<15、requests)
 - 一个 OpenAI 兼容的多模态推理模型，要求支持图像输入
 
 ## 安装
@@ -48,11 +50,14 @@ powershell -ExecutionPolicy Bypass -File install.ps1 # Windows(未在实机验�
 手动安装:
 
 ```bash
-brew install ffmpeg yt-dlp          # macOS;Linux 见上面依赖一节的安装命令
+brew install ffmpeg yt-dlp whisper-cpp   # macOS;Linux 见上面依赖一节的安装命令
 git clone <repo-url> && cd video-minutes
 uv venv --python 3.12 .venv        # 或 python3.12 -m venv .venv
 uv pip install --python .venv/bin/python -r requirements.txt
 cp pipeline.env.example pipeline.env   # 按注释修改
+# 下载 whisper 模型(只需一次)
+mkdir -p ~/models/whisper.cpp
+curl -L -o ~/models/whisper.cpp/ggml-small.bin "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-small.bin"
 ```
 
 > Windows 说明:`install.ps1` 与 `install.sh` 逻辑对齐,但未经实机测试;中文输出若报错,设环境变量 `PYTHONIOENCODING=utf-8`;venv 的 Python 在 `.venv\Scripts\python.exe`。
@@ -66,7 +71,7 @@ cp pipeline.env.example pipeline.env   # 按注释修改
 | `VM_ENDPOINT` / `VM_MODEL` | 多模态端点地址与模型 id |
 | `VM_FRAME_STEP` / `VM_FRAME_SCALE` | 抽帧间隔(秒)与送模型的帧宽 |
 | `VM_SEGMENT_SEC` | 每次视觉请求覆盖的秒数 |
-| `VM_ASR_MODEL` / `VM_ASR_BEAM` | 转写模型与 beam(1 快、5 稳、2 折中) |
+| `VM_ASR_MODEL` / `VM_ASR_BEAM` | 转写模型与 beam(1 快、5 稳、2 折中);`VM_ASR_MODEL_PATH` 可指定 GGML 模型路径 |
 | `VM_VISION_GATE` / `VM_ASR_GATE` | 端点段级并发 / 本地 CPU 并发 |
 | `VM_WORK_ROOT` | 产物根目录 |
 | `VM_DEDUP*` | 页面去重开关与阈值 |
@@ -91,12 +96,35 @@ cp pipeline.env.example pipeline.env   # 按注释修改
     ├── video.json / asr.json / frames/ / segments/ / minutes.json ...
 ```
 
+## 浏览器插件(可选)
+
+插件只当遥控器:地址识别、提交任务、看进度、跑完弹通知。真正的下载、转写、抽帧、模型调用都还在本机流水线上,所以**本机要先装好依赖并起一个小服务**。
+
+```bash
+python3 server.py            # 只用标准库,默认 http://127.0.0.1:8790
+```
+
+服务没起时插件弹窗会直接显示这条启动命令并提供一键复制,起好后提示自动收起。
+
+装扩展:Chrome 打开 `chrome://extensions` → 右上角打开「开发者模式」→「加载已解压的扩展程序」→ 选本仓库的 `extension/` 目录。
+
+用法:
+
+- 打开视频页点扩展图标,地址默认取当前标签页,也可直接粘贴别的地址,点「生成纪要」。
+- 任意链接上右键「加入视频纪要队列」,不用切走当前页。
+- 弹窗里能看到每条任务的五段进度(取片 / 抽帧 / 转写 / 视觉 / 汇总)、用时与日志尾巴,完成后可直接「打开纪要」或「复制 Markdown」。
+- 生成完了 Chrome 会弹通知,点一下在新标签页打开纪要 HTML。
+- 折叠的「切换模型(可选)」一节可以临时把看画面的模型换掉(接口地址 / 模型 ID / 密钥三个字段,留空即沿用本机默认,带一个从该地址拉模型列表的按钮),只影响之后提交的任务,不改 `pipeline.env`。
+- 任务区头部的「设置目录」按钮点一下弹系统文件夹选择框(macOS/Windows/Linux 各用原生对话框),选完即生效,只影响之后提交的任务;旧目录里的纪要链接继续可用(服务端会回退查找)。
+
+安全边界:服务只监听 `127.0.0.1`,读写范围限制在产物目录内(路径穿越已挡);它能在你机器上起流水线进程,所以别把端口转发到公网。
+
 ## 站点说明
 
 - **B 站**:游客可取到 480p 左右;大会员画质需 `VM_COOKIES` 把你的会员账号登录后的 cookies 复制进去。
 - **小红书**:`xhslink.com` 短链会跳登录页,需先解析出 `www.xiaohongshu.com/discovery/item/<笔记id>?xsec_token=...` 直链再喂;yt-dlp 有专属提取器、免登录可解析;小红书只给单一合流格式(无分离音视频轨),格式选择器已带兜底。
 - **其他**:任何 yt-dlp 支持的站点理论上都可以,画质与格式取决于源。
-- 部分平台的 AI 字幕可能与视频内容不符;本流水线不下载平台字幕,转写一律走本地 whisper。
+- 部分平台的 AI 字幕可能与视频内容不符;本流水线不下载平台字幕,转写一律走本地 whisper.cpp(GPU 加速)。
 
 ## 免责声明
 
