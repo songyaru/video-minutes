@@ -101,7 +101,7 @@ Output layout (`VM_WORK_ROOT`, default `~/video-minutes`):
 The extension is only a remote control: it detects the video URL, submits the job, shows progress and fires a notification. Downloading, transcription, frame extraction and model calls all still happen in the local pipeline, so **install the dependencies on your machine and run the small local server first**.
 
 ```bash
-python3 server.py            # stdlib only, defaults to http://127.0.0.1:8790
+.venv/bin/python3 server.py  # use the venv created by install.sh, defaults to http://127.0.0.1:8790
 ```
 
 When the server is not running, the popup shows this command with a one-click copy button; the hint disappears once the server is up.

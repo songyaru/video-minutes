@@ -2,7 +2,7 @@
 
 const STAGE_LABELS = { fetch: "取片", frames: "抽帧", asr: "转写", vlm: "视觉", report: "汇总" };
 const $ = (id) => document.getElementById(id);
-const SRV_CMD = "python3 server.py";
+const SRV_CMD = ".venv/bin/python3 server.py";
 let timer = null;
 let BASE = "http://127.0.0.1:8790";
 // 任务列表每 3 秒整份重绘,展开的日志要靠它活过下一次重绘
@@ -127,12 +127,13 @@ function jobCard(job) {
 
   const actions = document.createElement("div");
   actions.className = "row";
-  // 纪要要经服务取,不能拿服务器返回的文件路径当 href
+  // 纪要要经服务取,不能拿服务器返回的文件路径当 href;没跑完不给入口,免得点开是半成品
   const mName = (job.minutes || {}).name;
-  if (mName) actions.appendChild(link("打开纪要", `${BASE}/file/${encodeURIComponent(mName)}.html`));
-  if (mName) actions.appendChild(button("复制 Markdown", () => copyMd(job)));
-  if (job.log_tail) actions.appendChild(button("看日志", () => toggleLog(card, job)));
   const active = job.status === "running" || job.status === "queued";
+  if (mName && !active) actions.appendChild(link("打开纪要", `${BASE}/file/${encodeURIComponent(mName)}.html`));
+  if (mName && !active) actions.appendChild(button("复制 Markdown", () => copyMd(job)));
+  if (job.log_tail) actions.appendChild(button("看日志", () => toggleLog(card, job)));
+  if (job.status === "error") actions.appendChild(button("重试", () => retryJob(job)));
   actions.appendChild(button(active ? "取消" : "删除", () => removeJob(job)));
   card.appendChild(actions);
   if (openLogs.has(job.id) && job.log_tail) {
@@ -203,6 +204,15 @@ async function removeJob(job) {
     refresh();
   } catch (err) {
     alert("删除失败: " + err.message);
+  }
+}
+
+async function retryJob(job) {
+  try {
+    await api("/jobs/" + job.id + "/retry", { method: "POST" });
+    refresh();
+  } catch (err) {
+    alert("重试失败: " + err.message);
   }
 }
 

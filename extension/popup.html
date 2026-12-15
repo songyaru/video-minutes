@@ -56,7 +56,8 @@
       [hidden] { display: none !important; }
       details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
       .fld { display: block; font-size: 12px; color: #444; margin: 8px 0 4px; }
-      pre { background: #f7f7f8; padding: 8px; border-radius: 6px; font-size: 11px; overflow: auto; max-height: 120px; }
+      /* 日志尾部本来只留 12 行,全展开不裁剪,不出现滚动条 */
+      pre { background: #f7f7f8; padding: 8px; border-radius: 6px; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
     </style>
   </head>
   <body>

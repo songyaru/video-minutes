@@ -139,7 +139,7 @@ cat <<'EOF'
 安装完成。下一步:
   .venv/bin/python run.py "<视频地址>"          # 单条
   .venv/bin/python batch.py "<url1>" "<url2>"  # 批量
-  python3 server.py                            # 可选:起本地服务给 Chrome 插件用
+  .venv/bin/python3 server.py                  # 可选:起本地服务给 Chrome 插件用
 首次运行需要下载 whisper GGML 模型(约几百 MB):
   mkdir -p ~/models/whisper.cpp
   curl -L -o ~/models/whisper.cpp/ggml-small.bin "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-small.bin"

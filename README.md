@@ -101,7 +101,7 @@ curl -L -o ~/models/whisper.cpp/ggml-small.bin "https://hf-mirror.com/ggerganov/
 插件只当遥控器:地址识别、提交任务、看进度、跑完弹通知。真正的下载、转写、抽帧、模型调用都还在本机流水线上,所以**本机要先装好依赖并起一个小服务**。
 
 ```bash
-python3 server.py            # 只用标准库,默认 http://127.0.0.1:8790
+.venv/bin/python3 server.py  # 用安装时建好的 venv,默认 http://127.0.0.1:8790
 ```
 
 服务没起时插件弹窗会直接显示这条启动命令并提供一键复制,起好后提示自动收起。

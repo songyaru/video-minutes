@@ -1,9 +1,11 @@
 """给浏览器插件用的本地小服务:收视频地址 -> 起流水线 -> 回报进度 -> 送纪要。
 
-只用标准库,不进 requirements;跑法: python3 server.py  (默认 127.0.0.1:8790)
+只用标准库,不进 requirements;跑法: .venv/bin/python3 server.py  (默认 127.0.0.1:8790)
+用 venv 的解释器跑,流水线子进程才带 numpy/av 等依赖。
 真正的重活还是 batch.py 干的,这里只做排队、进度探测和产物投递。
 """
 import argparse
+import fnmatch
 import hashlib
 import json
 import os
@@ -79,6 +81,29 @@ class Store:
             self.jobs = [j for j in self.jobs if j["id"] != job_id]
             self.save()
 
+    def reset(self, job_id):
+        """重试前把任务记录复位成刚入队的样子,进度条与报错不带到下一轮。"""
+        with self.lock:
+            for job in self.jobs:
+                if job["id"] == job_id:
+                    job.update(
+                        status="queued",
+                        message="排队中",
+                        stages={s: False for s in STAGES},
+                        elapsed_s=0,
+                        created_at=time.time(),
+                        started_at=0.0,
+                        pid=None,
+                        work=None,
+                        minutes={},
+                        log_tail=None,
+                        exit_code=None,
+                        finished_at=None,
+                        video_id=None,
+                    )
+                    break
+            self.save()
+
     def clear_finished(self):
         """清空只动已结束的;在跑的删了记录会让流水线成孤儿,留着。"""
         with self.lock:
@@ -132,7 +157,9 @@ def probe(work):
 
 
 def glob_count(directory, pattern):
-    return len([n for n in os.listdir(directory) if re.fullmatch(pattern, n)])
+    # 之前用 re.fullmatch 配 "seg_*.json":re 的 * 不是通配符,永远数出 0,
+    # 导致插件里「视觉」进度格从不亮
+    return len([n for n in os.listdir(directory) if fnmatch.fnmatch(n, pattern)])
 
 
 def resolve_work(root, vid):
@@ -214,6 +241,24 @@ def worker(job):
         procs[job_id] = proc
     store.update(job_id, pid=proc.pid)
 
+    # 跑的过程中也要能看日志:后台线程持续收输出,环形缓冲只留最近 30 行
+    lines = []
+    lines_lock = threading.Lock()
+
+    def drain():
+        while True:
+            raw = proc.stdout.readline()
+            if not raw:
+                break
+            line = raw.rstrip("\n")
+            if not line.strip():
+                continue
+            with lines_lock:
+                lines.append(line)
+                del lines[:-30]
+
+    threading.Thread(target=drain, daemon=True).start()
+
     last_save = 0.0
     work = None
     while proc.poll() is None:
@@ -225,12 +270,15 @@ def worker(job):
         elapsed = time.time() - job["started_at"]
         if time.time() - last_save > 1.5:
             done = probe(work) if work else []
+            with lines_lock:
+                tail_lines = "\n".join(lines[-12:])
             store.update(
                 job_id,
                 work=work,
                 stages={s: (s in done) for s in STAGES},
                 elapsed_s=round(elapsed),
                 minutes=minutes_of(work, root) if work else {},
+                log_tail=tail_lines,
             )
             last_save = time.time()
 
@@ -253,20 +301,9 @@ def worker(job):
         elapsed_s=elapsed,
         minutes=minutes_of(work, root) if work else {},
         exit_code=code,
-        log_tail=tail(proc),
         message="纪要已生成" if ok else f"停在{'/'.join(STAGE_CN[s] for s in missing) or '未知环节'}(退出码 {code})",
         finished_at=time.time(),
     )
-
-
-def tail(proc):
-    """留最后几行输出,插件里排查失败用;流水线整段输出可能很长,只取尾部。"""
-    try:
-        text = proc.stdout.read() or ""
-    except (OSError, ValueError):
-        return ""
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    return "\n".join(lines[-12:])
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -342,6 +379,8 @@ class Handler(BaseHTTPRequestHandler):
         route = urllib.parse.urlparse(self.path).path
         if route == "/jobs":
             return self._post_job()
+        if route.startswith("/jobs/") and route.endswith("/retry"):
+            return self._post_retry(route[len("/jobs/") : -len("/retry")])
         if route == "/config":
             return self._post_config()
         if route == "/open-dir":
@@ -418,6 +457,20 @@ class Handler(BaseHTTPRequestHandler):
         store.add(job)
         threading.Thread(target=runner_once, args=(job_id,), daemon=True).start()
         self._json({"id": job_id, "job": job})
+
+    def _post_retry(self, job_id):
+        """失败的任务原地址重新排队;先清掉上次留下的半成品,免得断点续跑误判进度。"""
+        job = store.get(job_id)
+        if not job:
+            return self._json({"error": "没有这个任务"}, 404)
+        if job["status"] in ("queued", "running"):
+            return self._json({"error": "这条已经在跑了"}, 400)
+        work = job.get("work")
+        if work and os.path.isdir(work):
+            shutil.rmtree(work, ignore_errors=True)
+        store.reset(job_id)
+        threading.Thread(target=runner_once, args=(job_id,), daemon=True).start()
+        self._json({"ok": True, "job": store.get(job_id)})
 
     def _serve_minutes_file(self, rel):
         """当前目录找不到就去历史目录找:换过保存目录后旧纪要的链接不能断。"""
