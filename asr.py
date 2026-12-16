@@ -21,6 +21,55 @@ def find_whisper_cli():
     return None
 
 
+def drop_invalid_utf8(raw):
+    """丢掉不属于完整合法 UTF-8 序列的字节。
+
+    whisper-cli 在段边界切开多字节字符时会吐出残缺首字节,且仍以 exit 0 结束
+    (上游 issue #3980),严格解码会让整条转写失败。
+    """
+    out = bytearray()
+    i = 0
+    n = len(raw)
+    while i < n:
+        b = raw[i]
+        if b < 0x80:
+            out.append(b)
+            i += 1
+            continue
+        if 0xC2 <= b <= 0xDF:
+            size = 2
+        elif 0xE0 <= b <= 0xEF:
+            size = 3
+        elif 0xF0 <= b <= 0xF4:
+            size = 4
+        else:
+            i += 1
+            continue
+        if i + size > n:
+            break
+        tail = raw[i + 1:i + size]
+        if any(c < 0x80 or c > 0xBF for c in tail):
+            i += 1
+            continue
+        if size == 3:
+            if b == 0xE0 and tail[0] < 0xA0:
+                i += 1
+                continue
+            if b == 0xED and tail[0] > 0x9F:
+                i += 1
+                continue
+        elif size == 4:
+            if b == 0xF0 and tail[0] < 0x90:
+                i += 1
+                continue
+            if b == 0xF4 and tail[0] > 0x8F:
+                i += 1
+                continue
+        out += raw[i:i + size]
+        i += size
+    return bytes(out).decode("utf-8")
+
+
 def model_path():
     """GGML 模型文件路径:VM_ASR_MODEL_PATH 优先,否则按 VM_ASR_MODEL 在 VM_HF_HOME 下找。"""
     explicit = env("VM_ASR_MODEL_PATH")
@@ -94,8 +143,8 @@ def main():
     if not os.path.isfile(json_file):
         raise SystemExit(f"whisper-cli 未生成 JSON 输出: {json_file}")
 
-    with open(json_file, encoding="utf-8") as fh:
-        data = json.load(fh)
+    with open(json_file, "rb") as fh:
+        data = json.loads(drop_invalid_utf8(fh.read()))
 
     transcription = data.get("transcription") or []
     segs = []
