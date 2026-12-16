@@ -14,8 +14,14 @@ import numpy as np
 from common import clock, env, load_env, num, read_json, sh, write_json
 
 
-def compute_keep(files, floor, mult, gap):
-    """返回 (keep 下标列表, 阈值, 噪声底 p50)。gap 是强制保留的最大空档帧数。"""
+def compute_keep(files, floor, mult, gap, step, merge_s=15.0, merge_mean=3.6, merge_ink=2.0):
+    """返回 (keep 下标列表, 阈值, 噪声底 p50)。gap 是强制保留的最大空档帧数。
+
+    merge:后处理"同页增量动画"——相邻保留帧间隔 ≤ merge_s 秒,且满足
+    平均差 < merge_mean,或 256x144 下后帧墨量(非黑像素占比)比前帧高 ≥ merge_ink 个点
+    (后帧把页面画全了,前帧只是打字/画到一半的过渡态)时,后帧吞掉前帧。
+    翻页帧两个信号都不命中,不受影响。
+    """
     if not files:
         return [], 0.0, 0.0
     raw = subprocess.run(
@@ -40,6 +46,32 @@ def compute_keep(files, floor, mult, gap):
         if float(np.abs(arr[i] - arr[last]).mean()) > thr or i - last >= gap:
             keep.append(i)
             last = i
+    if merge_mean > 0 or merge_ink > 0:
+        ink = None
+        if merge_ink > 0:
+            raw_hi = subprocess.run(
+                [
+                    "ffmpeg", "-loglevel", "error", "-pattern_type", "glob",
+                    "-i", os.path.join(os.path.dirname(files[0]), "f_*.jpg"),
+                    "-vf", "scale=256:144,format=gray", "-f", "rawvideo", "-",
+                ],
+                capture_output=True,
+            ).stdout
+            hi_side = 144 * 256
+            if len(raw_hi) // hi_side == n:
+                hi = np.frombuffer(raw_hi[: n * hi_side], np.uint8).reshape(n, 144, 256)
+                ink = (hi > 40).mean(axis=(1, 2)) * 100
+        merged = []
+        for i in keep:
+            if merged and (i - merged[-1]) * step <= merge_s:
+                subsumes = float(np.abs(arr[i] - arr[merged[-1]]).mean()) < merge_mean
+                if not subsumes and ink is not None:
+                    subsumes = ink[i] - ink[merged[-1]] >= merge_ink
+                if subsumes:
+                    merged[-1] = i
+                    continue
+            merged.append(i)
+        keep = merged
     return keep, thr, p50
 
 
@@ -77,12 +109,13 @@ def main():
         frames.append({"file": os.path.basename(name), "t_s": round(t, 2), "clock": clock(t, short=True)})
 
     if env("VM_DEDUP", "1") == "1":
-        keep, thr, p50 = compute_keep(existing, num("VM_DEDUP_FLOOR", 6.0), num("VM_DEDUP_MULT", 2.5), int(num("VM_DEDUP_GAP", 40)))
+        floor, mult, gap = num("VM_DEDUP_FLOOR", 6.0), num("VM_DEDUP_MULT", 2.5), int(num("VM_DEDUP_GAP", 40))
+        keep, thr, p50 = compute_keep(existing, floor, mult, gap, step, num("VM_DEDUP_MERGE_S", 15.0), num("VM_DEDUP_MERGE_MEAN", 3.6), num("VM_DEDUP_MERGE_INK", 2.0))
         keepset = set(keep)
         for i, f in enumerate(frames):
             f["keep"] = i in keepset
         dedup = {"on": True, "thr": round(thr, 2), "noise_p50": round(p50, 2), "kept": len(keep), "of": len(frames)}
-        print(f"页面去重: 阈值 {thr:.2f}(噪声底 p50 {p50:.2f} × {env('VM_DEDUP_MULT', 2.5)})  保留 {len(keep)}/{len(frames)} 帧")
+        print(f"页面去重: 阈值 {thr:.2f}(噪声底 p50 {p50:.2f} × {mult})  保留 {len(keep)}/{len(frames)} 帧(含同页动画合并)")
     else:
         for f in frames:
             f["keep"] = True
