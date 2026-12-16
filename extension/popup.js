@@ -2,30 +2,17 @@
 
 const STAGE_LABELS = { fetch: "取片", frames: "抽帧", asr: "转写", vlm: "视觉", report: "汇总" };
 const $ = (id) => document.getElementById(id);
-const SRV_CMD = ".venv/bin/python3 server.py";
 let timer = null;
 let BASE = "http://127.0.0.1:8790";
 // 任务列表每 3 秒整份重绘,展开的日志要靠它活过下一次重绘
 const openLogs = new Set();
 
-// 服务不在线时把启动命令摊开给用户,省得他猜"插件为什么连不上"
+// 服务不在线时给一句最简提示,命令直接写在文案里,不再单独放复制框
 function showSrvHint(online) {
   $("srvHint").hidden = online;
-  $("srvCmdRow").hidden = online;
   if (online) return;
-  $("srvHint").textContent = "服务没在跑。到 video-minutes 仓库目录里起一下(只需在跑流水线的那台机器上):";
-  $("srvCmd").textContent = SRV_CMD;
+  $("srvHint").textContent = "服务未启动。到 video-minutes 仓库目录执行 .venv/bin/python3 server.py";
 }
-
-$("copyCmd").onclick = async () => {
-  try {
-    await navigator.clipboard.writeText(SRV_CMD);
-    $("copyCmd").textContent = "已复制";
-    setTimeout(() => ($("copyCmd").textContent = "复制命令"), 1500);
-  } catch {
-    $("copyCmd").textContent = "复制失败,手动选";
-  }
-};
 
 async function init() {
   const { vm_base } = await chrome.storage.local.get("vm_base");
