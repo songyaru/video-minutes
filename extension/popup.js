@@ -224,20 +224,12 @@ $("pickRoot").addEventListener("change", async () => {
 });
 
 $("openDir").onclick = async () => {
-  // 产物目录在服务机器上,studio 已把 ~/video-minutes 做成 SMB 共享,
-  // Finder 地址直接指过去,点开就是产物目录
-  const base = (BASE || "").replace(/^https?:\/\//, "").replace(/:\d+\/?$/, "");
-  const url = `smb://${base}/video-minutes`;
+  const path = vmClientRoot || "~/video-minutes";
   try {
-    await chrome.tabs.create({ url });
-    $("srv").textContent = `已打开 ${url}`;
+    await navigator.clipboard.writeText(path);
+    $("srv").textContent = `已复制目录路径:${path}(扩展无权限直接打开 Finder,请手动前往)`;
   } catch {
-    try {
-      await navigator.clipboard.writeText(url);
-      $("srv").textContent = `打不开,已复制:${url}`;
-    } catch {
-      $("srv").textContent = `纪要目录:${url}`;
-    }
+    $("srv").textContent = `纪要保存目录:${path}`;
   }
 };
 
