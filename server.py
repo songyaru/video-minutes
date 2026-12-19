@@ -22,41 +22,15 @@ from common import HERE, env, load_env, read_json, sh
 
 STATE_FILE = os.path.join(HERE, ".server-state.json")
 LOG_DIR = os.path.join(HERE, ".job-logs")
+TRASH_DIR = os.path.expanduser("~/video-minutes/.trash")
 STAGES = ["fetch", "frames", "asr", "vlm", "report"]
 STAGE_CN = {"fetch": "取片", "frames": "抽帧", "asr": "转写", "vlm": "视觉纪要", "report": "汇总"}
-
-
-CLIENT_ROOT = os.path.expanduser("~/.video-minutes")
 
 
 def work_root():
     """生效的产物目录:插件里的覆盖优先,否则 pipeline.env / 默认值。"""
     ov = (store.config.get("overrides") or {}).get("VM_WORK_ROOT")
     return os.path.expanduser(ov or env("VM_WORK_ROOT", "~/video-minutes"))
-
-
-def client_root(job=None):
-    """客户端(插件所在机器)的产物目录:任务登记优先,其次服务配置;本地模式为空串。"""
-    return str((job or {}).get("client_root") or (store.config.get("overrides") or {}).get("VM_CLIENT_ROOT") or "").strip()
-
-
-def sync_client(client, root, name):
-    """把客户端终稿(pipeline.env 与 <name>.md/.html)拉回计算服务,插件才能看。"""
-    if not client or not os.path.isdir(client):
-        return
-    try:
-        env_src = os.path.join(client, "pipeline.env")
-        if os.path.isfile(env_src):
-            os.makedirs(CLIENT_ROOT, exist_ok=True)
-            shutil.copy2(env_src, os.path.join(CLIENT_ROOT, "pipeline.env"))
-        for ext in (".md", ".html"):
-            src = os.path.join(root, name + ext)
-            if os.path.isfile(src):
-                dst = os.path.join(CLIENT_ROOT, name + ext)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copy2(src, dst)
-    except OSError:
-        pass
 
 
 def alt_roots():
@@ -106,12 +80,10 @@ class Store:
 
     def remove(self, job_id):
         with self.lock:
+            job = next((j for j in self.jobs if j["id"] == job_id), None)
             self.jobs = [j for j in self.jobs if j["id"] != job_id]
             self.save()
-        try:
-            os.remove(os.path.join(LOG_DIR, job_id + ".log"))
-        except OSError:
-            pass
+        trash_job(job_id, (job or {}).get("work"))
 
     def reset(self, job_id):
         """重试前把任务记录复位成刚入队的样子,进度条与报错不带到下一轮。"""
@@ -139,16 +111,36 @@ class Store:
     def clear_finished(self):
         """清空只动已结束的;在跑的删了记录会让流水线成孤儿,留着。"""
         with self.lock:
-            before = len(self.jobs)
+            gone = [j for j in self.jobs if j["status"] not in ("queued", "running")]
             self.jobs = [j for j in self.jobs if j["status"] in ("queued", "running")]
             self.save()
-            return before - len(self.jobs)
+        for job in gone:
+            trash_job(job["id"], job.get("work"))
+        return len(gone)
 
 
 store = Store()
 # 任务 id -> 流水线进程,取消任务要靠它
 procs = {}
 procs_lock = threading.Lock()
+
+
+def trash_job(job_id, work):
+    """删除任务时把工作目录与日志移进回收站(.trash),不真删,可找回。"""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = os.path.join(TRASH_DIR, f"{stamp}-{job_id}")
+    os.makedirs(TRASH_DIR, exist_ok=True)
+    if work and os.path.isdir(work):
+        try:
+            shutil.move(work, os.path.join(dest, os.path.basename(work)))
+        except (OSError, shutil.Error):
+            pass
+    log = os.path.join(LOG_DIR, job_id + ".log")
+    if os.path.isfile(log):
+        try:
+            shutil.move(log, os.path.join(dest, os.path.basename(log)))
+        except (OSError, shutil.Error):
+            pass
 
 
 def kill_job(job_id):
@@ -218,25 +210,25 @@ def resolve_work(root, vid):
 
 
 def minutes_of(work, root=None):
-    """终稿落在工作目录根下:<根>/<视频名>.md 与 .html,图片指向同名目录。"""
+    """终稿与视频同在工作目录下:<work>/minutes.md 与 minutes.html。"""
     name = os.path.basename(work)
-    root = root or work_root()
-    md = os.path.join(root, name + ".md")
-    html = os.path.join(root, name + ".html")
+    md = os.path.join(work, "minutes.md")
+    html = os.path.join(work, "minutes.html")
     return {"name": name, "md": md if os.path.isfile(md) else None, "html": html if os.path.isfile(html) else None}
 
 
 def list_minutes(limit=60):
     rows, seen = [], set()
-    for root in [work_root(), CLIENT_ROOT] + alt_roots():
+    for root in [work_root()] + alt_roots():
         if not os.path.isdir(root):
             continue
         for name in os.listdir(root):
             path = os.path.join(root, name)
-            if not name.endswith(".html") or not os.path.isfile(path) or name in seen:
+            html = os.path.join(path, "minutes.html")
+            if not os.path.isdir(path) or not os.path.isfile(html) or name in seen:
                 continue
             seen.add(name)
-            rows.append({"name": name[:-5], "mtime": os.path.getmtime(path), "size": os.path.getsize(path)})
+            rows.append({"name": name, "mtime": os.path.getmtime(html), "size": os.path.getsize(html)})
     rows.sort(key=lambda r: -r["mtime"])
     return rows[:limit]
 
@@ -272,10 +264,6 @@ def worker(job):
             paths = f"{paths}:{extra}"
     merged["PATH"] = paths
     merged.update(env_extra)
-    # 客户端模式:产物与配置都写回插件所在机器的目录,终稿由 sync_client 拉回
-    client = client_root(job)
-    if client and os.path.isdir(client):
-        merged["VM_CLIENT_ROOT"] = client
     proc = subprocess.Popen(
         cmd, cwd=HERE, env=merged, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
     )
@@ -341,10 +329,6 @@ def worker(job):
     ok = code == 0 and "report" in done
     missing = [s for s in STAGES if s not in done]
     minutes = minutes_of(work, root) if work else {}
-    client = client_root(job)
-    if client and ok and work:
-        sync_client(client, root, os.path.basename(work))
-        minutes = minutes_of(work, CLIENT_ROOT) if os.path.isfile(os.path.join(CLIENT_ROOT, os.path.basename(work) + ".html")) else minutes
     store.update(
         job_id,
         status="done" if ok else "error",
@@ -413,7 +397,6 @@ class Handler(BaseHTTPRequestHandler):
                     "endpoint": env("VM_ENDPOINT"),
                     "model": env("VM_MODEL"),
                     "work_root": work_root(),
-                    "client_root": client_root(),
                     "overrides": ov,
                     "asr": {"model": env("VM_ASR_MODEL"), "beam": env("VM_ASR_BEAM"), "engine": "whisper.cpp"},
                 }
@@ -446,27 +429,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_retry(route[len("/jobs/") : -len("/retry")])
         if route == "/config":
             return self._post_config()
-        if route == "/open-dir":
-            # 客户端模式:目录在插件所在机器上,服务这边打不开,返回提示让插件本地处理
-            client = client_root()
-            if client:
-                return self._json({"client": True, "path": client})
-            root = work_root()
-            os.makedirs(root, exist_ok=True)
-            open_in_file_manager(root)
-            return self._json({"ok": True, "path": root})
-        if route == "/pick-dir":
-            client = client_root()
-            if client:
-                # 客户端模式:选择框弹在服务机器上没有意义,让插件本地处理
-                return self._json({"client": True, "path": client})
-            path, err = pick_folder()
-            if err:
-                return self._json({"error": err}, 500)
-            if not path:
-                return self._json({"canceled": True})
-            os.makedirs(os.path.expanduser(path), exist_ok=True)
-            return self._json({"ok": True, "path": path})
         self._json({"error": "no such route"}, 404)
 
     def do_DELETE(self):
@@ -502,15 +464,6 @@ class Handler(BaseHTTPRequestHandler):
                     roots.append(old_root)
             if ov.get("VM_WORK_ROOT"):
                 os.makedirs(os.path.expanduser(ov["VM_WORK_ROOT"]), exist_ok=True)
-        client = str(incoming.get("VM_CLIENT_ROOT") or "").strip()
-        if client:
-            ov["VM_CLIENT_ROOT"] = client
-            os.makedirs(client, exist_ok=True)
-            # 客户端的 pipeline.env 拷一份进服务配置根,流水线与终稿定位都认它
-            env_src = os.path.join(client, "pipeline.env")
-            if os.path.isfile(env_src):
-                os.makedirs(CLIENT_ROOT, exist_ok=True)
-                shutil.copy2(env_src, os.path.join(CLIENT_ROOT, "pipeline.env"))
         store.save()
         self._json({"ok": True, "overrides": ov, "work_root": work_root()})
 
@@ -534,9 +487,6 @@ class Handler(BaseHTTPRequestHandler):
             "created_at": time.time(),
             "started_at": 0.0,
         }
-        client = str(body.get("client_root") or "").strip()
-        if client:
-            job["client_root"] = client
         store.add(job)
         threading.Thread(target=runner_once, args=(job_id,), daemon=True).start()
         self._json({"id": job_id, "job": job})
@@ -556,18 +506,12 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
         store.reset(job_id)
-        job = store.get(job_id)
-        if job and not job.get("client_root"):
-            client = client_root()
-            if client:
-                job["client_root"] = client
-                store.update(job_id, client_root=client)
         threading.Thread(target=runner_once, args=(job_id,), daemon=True).start()
         self._json({"ok": True, "job": store.get(job_id)})
 
     def _serve_minutes_file(self, rel):
         """当前目录找不到就去历史目录找:换过保存目录后旧纪要的链接不能断。"""
-        for root in [work_root(), CLIENT_ROOT] + alt_roots():
+        for root in [work_root()] + alt_roots():
             target = os.path.normpath(os.path.join(root, urllib.parse.unquote(rel)))
             if inside(root, target) and os.path.isfile(target):
                 return self._send_bytes(target)
@@ -586,44 +530,6 @@ class Handler(BaseHTTPRequestHandler):
         with open(target, "rb") as fh:
             data = fh.read()
         self._send(200, data, ctype)
-
-
-def pick_folder(timeout=300):
-    """原生文件夹选择框。浏览器扩展自己弹不了系统对话框,由本地服务代劳。
-
-    返回 (路径, 错误);用户取消时路径与错误都为 None。
-    """
-    if sys.platform == "darwin":
-        cmd = ["osascript", "-e", 'POSIX path of (choose folder with prompt "选择纪要保存目录")']
-    elif os.name == "nt":
-        cmd = [
-            "powershell", "-NoProfile", "-STA", "-Command",
-            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; "
-            "$d.Description = '选择纪要保存目录'; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }",
-        ]
-    else:
-        cmd = ["zenity", "--file-selection", "--directory", "--title=选择纪要保存目录"]
-    if not shutil.which(cmd[0]):
-        return None, "这个系统上没有可用的文件夹选择框(zenity 未安装?)"
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return None, "选目录超时了"
-    path = (proc.stdout or "").strip()
-    if proc.returncode != 0:
-        return None, None
-    return path, None
-
-
-def open_in_file_manager(path):
-    """让系统文件管理器打开产物目录;只从服务端配置取路径,不接受外部传入。"""
-    if sys.platform == "darwin":
-        cmd = ["open", path]
-    elif os.name == "nt":
-        cmd = ["explorer", path]
-    else:
-        cmd = ["xdg-open", path]
-    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def runner_once(job_id):

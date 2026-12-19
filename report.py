@@ -125,21 +125,14 @@ def main():
         "unclear": [{"at": at, "note": note} for at, note in unclear],
     }
     write_json(os.path.join(work, "minutes.json"), payload)
+    # 终稿与视频/缩略图同在一个文件夹,统一管理:md/html 都写进 work 目录
     md_path = os.path.join(work, "minutes.md")
     write_markdown(md_path, payload, asr, meta, frames)
-    root = os.path.expanduser(env("VM_WORK_ROOT", "~/video-minutes"))
-    os.makedirs(root, exist_ok=True)
     name = os.path.basename(work)
-    dst = os.path.join(root, name + ".md")
-    with open(md_path, encoding="utf-8") as fh:
-        text = fh.read()
-    with open(dst, "w", encoding="utf-8") as fh:
-        fh.write(text.replace("](frames/", f"]({name}/frames/"))
-    html_path = os.path.join(root, name + ".html")
+    html_path = os.path.join(work, "minutes.html")
     write_html(html_path, payload, asr, meta, frames, name)
     print(f"纪要: {md_path}")
     print(f"HTML: {html_path}")
-    print(f"终稿: {dst}")
     print(f"数据: {os.path.join(work, 'minutes.json')}")
 
 
@@ -246,9 +239,9 @@ def write_html(path, payload, asr, meta, frames, name):
 
     esc = _h.escape
     asr_segs = asr.get("segments") or []
-    # 产物目录里留着下载的原片(VM_KEEP_MEDIA=1 时);视频在,时间戳才可点跳
+    # html 与视频/缩略图同目录,引用一律相对路径
     video_rel = None
-    for cand in (os.path.join(name, "video.mp4"), os.path.join(name, "video.webm")):
+    for cand in ("video.mp4", "video.webm"):
         if os.path.isfile(os.path.join(os.path.dirname(path), cand)):
             video_rel = cand
             break
@@ -315,7 +308,7 @@ def write_html(path, payload, asr, meta, frames, name):
                 sents = frame_sentences(sec, upper_by_file.get(obj.get("file"), sec + 30.0), asr_segs)
                 tip = "<br>".join(esc(s) for s in sents) or "(该帧区间无对应转写)"
                 out.append(
-                    f"<span class=\"frame\"><img src=\"{esc(name)}/frames/thumb/{esc(obj.get('file'))}\" "
+                    f"<span class=\"frame\"><img src=\"frames/thumb/{esc(obj.get('file'))}\" "
                     f"alt=\"{esc(str(obj.get('clock') or ''))}\"><span class=\"tip\">{tip}</span></span>"
                 )
             else:

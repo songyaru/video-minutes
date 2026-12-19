@@ -4,7 +4,6 @@ const STAGE_LABELS = { fetch: "取片", frames: "抽帧", asr: "转写", vlm: "�
 const $ = (id) => document.getElementById(id);
 let timer = null;
 let BASE = "http://127.0.0.1:8790";
-let vmClientRoot = "";
 // 任务列表每 3 秒整份重绘,展开的日志要靠它活过下一次重绘
 const openLogs = new Set();
 
@@ -18,9 +17,6 @@ function showSrvHint(online) {
 async function init() {
   const { vm_base } = await chrome.storage.local.get("vm_base");
   $("base").value = vm_base || "http://127.0.0.1:8790";
-  const { vm_client_root = "" } = await chrome.storage.local.get("vm_client_root");
-  vmClientRoot = vm_client_root;
-  $("pickRoot").value = vm_client_root;
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab && tab.url && /^https?:/.test(tab.url)) {
@@ -72,10 +68,6 @@ async function loadConfig() {
   } catch {
     /* 服务不在时保持占位符 */
   }
-  // 纪要目录是纯本地配置,不走服务
-  const { vm_client_root = "" } = await chrome.storage.local.get("vm_client_root");
-  vmClientRoot = vm_client_root;
-  $("pickRoot").value = vm_client_root;
 }
 
 function render(jobs) {
@@ -124,7 +116,7 @@ function jobCard(job) {
   // 纪要要经服务取,不能拿服务器返回的文件路径当 href;没跑完不给入口,免得点开是半成品
   const mName = (job.minutes || {}).name;
   const active = job.status === "running" || job.status === "queued";
-  if (mName && !active) actions.appendChild(link("打开纪要", `${BASE}/file/${encodeURIComponent(mName)}.html`));
+  if (mName && !active) actions.appendChild(link("打开纪要", `${BASE}/file/${encodeURIComponent(mName)}/minutes.html`));
   if (mName && !active) actions.appendChild(button("复制 Markdown", () => copyMd(job)));
   if (job.log_tail) actions.appendChild(button("看日志", () => toggleLog(card, job)));
   if (job.status === "error") actions.appendChild(button("重试", () => retryJob(job)));
@@ -192,7 +184,7 @@ async function toggleLog(card, job) {
 async function copyMd(job) {
   try {
     const base = await getBase();
-    const res = await fetch(`${base}/file/${encodeURIComponent(job.minutes.name)}.md`);
+    const res = await fetch(`${base}/file/${encodeURIComponent(job.minutes.name)}/minutes.md`);
     await navigator.clipboard.writeText(await res.text());
   } catch (err) {
     alert("复制失败: " + err.message);
@@ -217,24 +209,8 @@ async function retryJob(job) {
   }
 }
 
-// 纪要目录纯本地:改输入框即存,提交任务时随请求带上
-$("pickRoot").addEventListener("change", async () => {
-  vmClientRoot = $("pickRoot").value.trim();
-  await chrome.storage.local.set({ vm_client_root: vmClientRoot });
-});
-
-$("openDir").onclick = async () => {
-  const path = vmClientRoot || "~/video-minutes";
-  try {
-    await navigator.clipboard.writeText(path);
-    $("srv").textContent = `已复制目录路径:${path}(扩展无权限直接打开 Finder,请手动前往)`;
-  } catch {
-    $("srv").textContent = `纪要保存目录:${path}`;
-  }
-};
-
 $("clearJobs").onclick = async () => {
-  if (!confirm("清空所有已结束的任务?进行中的不受影响。")) return;
+  if (!confirm("清空所有已结束的任务?产物文件会移进回收站(.trash),可找回。")) return;
   try {
     await api("/jobs", { method: "DELETE" });
     refresh();
@@ -248,7 +224,7 @@ $("go").onclick = async () => {
   if (!url || !/^https?:/.test(url)) return alert("先填一个视频地址");
   $("go").disabled = true;
   try {
-    await postJSON("/jobs", { url, title: $("page").textContent, client_root: vmClientRoot });
+    await postJSON("/jobs", { url, title: $("page").textContent });
     $("url").value = "";
     await refresh();
   } catch (err) {
