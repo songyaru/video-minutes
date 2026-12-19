@@ -198,39 +198,117 @@ def frame_sentences(sec, hi, asr_segs):
     return out
 
 
+_PLAYER_JS = """<script>
+(function(){
+var player=document.getElementById('player'),vid=player.querySelector('video'),
+    ptime=document.getElementById('ptime'),pfloat=document.getElementById('pfloat');
+function show(p){player.hidden=!p;pfloat.hidden=p;}
+vid.onclick=function(){player.classList.toggle('big');};
+function fmt(s){s=Math.max(0,Math.floor(s));return Math.floor(s/60)+':'+('0'+s%60).slice(-2);}
+function seek(t){if(player.hidden)show(true);try{vid.currentTime=t;}catch(e){}}
+document.getElementById('pclose').onclick=function(){show(false);try{localStorage.setItem('vm-player-closed','1');}catch(e){}};
+document.getElementById('psmall').onclick=function(){player.hidden=true;pfloat.hidden=false;};
+pfloat.onclick=function(){show(true);};
+document.querySelectorAll('a.ts').forEach(function(a){
+  a.onclick=function(){seek(parseFloat(a.dataset.t));};
+});
+vid.addEventListener('error',function(){show(false);});
+vid.addEventListener('timeupdate',function(){
+  ptime.textContent=fmt(vid.currentTime)+' / '+fmt(vid.duration);
+  var cur=null,best=-1;
+  document.querySelectorAll('a.ts').forEach(function(a){
+    var t=parseFloat(a.dataset.t);
+    if(t<=vid.currentTime+0.5&&t>best){best=t;cur=a;}
+  });
+  document.querySelectorAll('.item.playing').forEach(function(e){e.classList.remove('playing');});
+  if(cur){var p=cur.closest('.item');if(p)p.classList.add('playing');}
+});
+try{if(localStorage.getItem('vm-player-closed')==='1')show(false);}catch(e){}
+})();
+</script>"""
+
+
+def _clean_url(url):
+    """去掉分享链接里的 trackid/spm/vd_source 等跟踪参数,只留干净的视频地址。"""
+    s = str(url or "").strip()
+    if not s:
+        return ""
+    from urllib.parse import urlparse, urlunparse
+
+    p = urlparse(s)
+    q = [(k, v) for k, v in (tuple(x.split("=", 1)) for x in p.query.split("&") if x) if k.lower() not in ("trackid", "spm_id_from", "vd_source")]
+    return urlunparse((p.scheme, p.netloc, p.path, p.params, "&".join(f"{k}={v}" for k, v in q), ""))
+
+
 def write_html(path, payload, asr, meta, frames, name):
     """自包含 HTML 阅读版:悬停气泡字体可控(md 的 title 气泡字体由渲染器决定,改不了)。"""
     import html as _h
 
     esc = _h.escape
     asr_segs = asr.get("segments") or []
+    # 产物目录里留着下载的原片(VM_KEEP_MEDIA=1 时);视频在,时间戳才可点跳
+    video_rel = None
+    for cand in (os.path.join(name, "video.mp4"), os.path.join(name, "video.webm")):
+        if os.path.isfile(os.path.join(os.path.dirname(path), cand)):
+            video_rel = cand
+            break
     out = [
         '<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">',
         f"<title>{esc(payload['title'] or '未命名')}</title>",
         "<style>",
         'body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:960px;margin:24px auto;padding:0 20px;line-height:1.75;color:#222}',
         "h1{font-size:26px}h2{font-size:20px;margin-top:28px}h3{font-size:17px;margin-top:24px}",
-        ".meta{color:#666;font-size:13px}",
+        ".meta{color:#666;font-size:13px}.meta a{color:#666}",
         ".frame{position:relative;display:inline-block;margin:6px 0}",
         ".frame img{width:480px;border-radius:6px;display:block}",
         ".frame .tip{display:none;position:absolute;left:100%;top:0;margin-left:12px;z-index:10;background:#fff;color:#222;border:1px solid #ddd;line-height:1.7;padding:10px 14px;border-radius:8px;width:440px;box-shadow:0 4px 16px rgba(0,0,0,.12)}",
         ".frame:hover .tip{display:block}",
         ".item{margin:4px 0}.item .t{color:#888;font-family:monospace}",
         ".voice .t{color:#266ef1}.screen .t{color:#0f8a4d}",
+        ".item.playing{background:#eef4ff;border-radius:6px}",
+        "a.ts{color:inherit;text-decoration:none;border-bottom:1px dashed #bbb;cursor:pointer}",
+        "a.ts:hover{color:#266ef1;border-bottom-color:#266ef1}",
+        "#player{position:fixed;right:16px;bottom:16px;z-index:50;width:260px;background:#111;border-radius:10px;overflow:hidden;box-shadow:0 6px 24px rgba(0,0,0,.35);transition:width .15s ease}",
+        "#player video{width:100%;display:block;cursor:pointer}",
+        "#player.big{width:min(880px,calc(100vw - 32px))}",
+        "#player .bar{display:flex;align-items:center;gap:8px;padding:4px 8px;background:#111;color:#ccc;font-size:12px}",
+        "#player .bar .grow{flex:1}",
+        "#player button{background:none;border:1px solid #555;color:#ccc;border-radius:6px;padding:1px 8px;cursor:pointer;font-size:12px}",
+        "#player button:hover{border-color:#999;color:#fff}",
+        "#pfloat{position:fixed;right:16px;bottom:16px;z-index:50;width:44px;height:44px;border-radius:50%;background:#111;color:#fff;border:none;font-size:18px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.35)}",
+        "[hidden]{display:none!important}",
         "</style></head><body>",
     ]
+    if video_rel:
+        out.append(
+            f'<div id="player" hidden><video controls preload="metadata" src="{esc(video_rel)}"></video>'
+            '<div class="bar"><span class="grow" id="ptime">--:--</span><button id="psmall" title="缩小">–</button>'
+            '<button id="pclose" title="关闭">×</button></div></div>'
+            '<button id="pfloat" title="打开播放器" hidden>▶</button>'
+        )
     out.append(f"<h1>{esc(payload['title'] or '未命名')}</h1>")
+    src = _clean_url(payload.get("url"))
+    meta_line = (f'<a href="{esc(src)}" target="_blank" rel="noopener">{esc(src)}</a>' if src else "")
     out.append(
-        f"<p class=\"meta\">{esc(str(payload.get('url') or ''))} · "
+        f"<p class=\"meta\">{meta_line} · "
         f"{esc(str(payload.get('channel')))} · {esc(str(payload.get('duration_clock')))}</p>"
     )
     out.append(f"<h2>总述</h2><p>{esc(payload.get('overview') or '')}</p>")
     if payload.get("takeaways"):
         out.append("<h2>最重要的结论</h2><ul>" + "".join(f"<li>{esc(t)}</li>" for t in payload["takeaways"]) + "</ul>")
     out.append("<h2>分段纪要</h2>")
+
+    def ts(sec, label):
+        """时间戳:视频在就做成可点跳的链接,否则纯文本。"""
+        text = esc(label)
+        if not video_rel:
+            return text
+        return f'<a class="ts" data-t="{sec:.0f}" role="button">{text}</a>'
+
     for seg in payload.get("segments") or []:
         rng = seg.get("range") or {}
-        out.append(f"<h3>{esc(str(rng.get('clock') or ''))} {esc(str(seg.get('topic') or ''))}</h3>")
+        sec0 = float(rng.get("start_s") or 0)
+        out.append(f"<h3>{ts(sec0, str(rng.get('clock') or ''))} {esc(str(seg.get('topic') or ''))}</h3>")
         events, upper_by_file = seg_flow(seg, frames)
         for sec, rank, obj in events:
             if rank == 0:
@@ -244,10 +322,12 @@ def write_html(path, payload, asr, meta, frames, name):
                 cls, lab = ("voice", "语音") if rank == 1 else ("screen", "画面")
                 at = obj.get("at") or clock(obj.get("at_s", 0), short=True)
                 out.append(
-                    f"<p class=\"item {cls}\"><span class=\"t\">{lab} {esc(str(at))}</span> "
+                    f"<p class=\"item {cls}\"><span class=\"t\">{lab} {ts(sec, str(at))}</span> "
                     f"{esc(obj.get('text') or '')}</p>"
                 )
     out.append("</body></html>")
+    if video_rel:
+        out.append(_PLAYER_JS)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(out))
 
