@@ -21,16 +21,19 @@ from common import HERE, env, load_env, num, read_json, sh, work_dir_name
 def step(name, args, label=""):
     cmd = [sys.executable, os.path.join(HERE, name)] + [str(a) for a in args]
     t0 = time.time()
-    proc = subprocess.run(cmd, cwd=HERE, capture_output=True, text=True)
+    # 子阶段往 stdout/stderr 打坏字节时不能让管道解码把任务炸掉(见 asr.py 同款坑)
+    proc = subprocess.run(cmd, cwd=HERE, capture_output=True)
+    stdout = proc.stdout.decode("utf-8", errors="replace")
+    stderr = proc.stderr.decode("utf-8", errors="replace")
     ok = proc.returncode == 0
     print(f"    [{'ok' if ok else 'FAIL'}] {label or name} {time.time() - t0:.0f}s", flush=True)
     if not ok:
-        print((proc.stdout or "")[-300:] + (proc.stderr or "")[-300:], flush=True)
+        print(stdout[-300:] + stderr[-300:], flush=True)
     return ok
 
 
 def work_dir(url, root):
-    meta = json.loads(sh(["yt-dlp", "-j", "--no-playlist", url]).stdout)
+    meta = json.loads(sh(["yt-dlp", "-j", "--no-playlist", url]).stdout.decode())
     return work_dir_name(root, meta, url), meta
 
 

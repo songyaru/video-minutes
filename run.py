@@ -58,7 +58,7 @@ def main():
         os.makedirs(root, exist_ok=True)
         from common import sh as runsh
 
-        meta = __import__("json").loads(runsh(["yt-dlp", "-j", "--no-playlist", args.url]).stdout)
+        meta = __import__("json").loads(runsh(["yt-dlp", "-j", "--no-playlist", args.url]).stdout.decode())
         import re
 
         safe = re.sub(r"[^A-Za-z0-9._-]", "_", str(meta.get("id") or "video"))[:80]

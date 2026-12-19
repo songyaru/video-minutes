@@ -12,6 +12,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def load_env(path=None):
+    # nohup/launchd 起的裸环境 PATH 很窄:补 pip/uv --user 工具(~/.local/bin)与 brew 工具
+    # (/opt/homebrew/bin 等)。ffmpeg/yt-dlp 全靠这里进 PATH,子进程继承后才能找到。
+    paths = os.environ.get("PATH", "").split(os.pathsep)
+    for extra in (
+        os.path.expanduser("~/.local/bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ):
+        if os.path.isdir(extra) and extra not in paths:
+            paths.append(extra)
+    os.environ["PATH"] = os.pathsep.join(paths)
     path = path or os.path.join(HERE, "pipeline.env")
     if not os.path.isfile(path):
         return
@@ -53,9 +64,10 @@ def work_dir_name(root, meta, url):
 
 def sh(args, cwd=None, quiet=False, stdin=None):
     cmd = [str(a) for a in args]
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, input=stdin)
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, input=stdin)
     if proc.returncode != 0 and not quiet:
-        raise SystemExit(f"命令执行失败: {' '.join(cmd)}\n{proc.stderr[-1500:]}")
+        err = proc.stderr.decode("utf-8", errors="replace")
+        raise SystemExit(f"命令执行失败: {' '.join(cmd)}\n{err[-1500:]}")
     return proc
 
 

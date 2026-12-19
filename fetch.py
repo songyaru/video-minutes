@@ -19,7 +19,7 @@ def main():
     if env("VM_COOKIES"):
         pre += ["--cookies", env("VM_COOKIES")]
 
-    meta = json.loads(sh(pre + ["-j", url]).stdout)
+    meta = json.loads(sh(pre + ["-j", url]).stdout.decode())
     vid = str(meta.get("id") or "video")
     work = work_dir_name(root, meta, url)
     os.makedirs(work, exist_ok=True)
@@ -59,13 +59,15 @@ def main():
             url,
         ]
     )
-    record["video_path"] = (dl.stdout or "").strip().splitlines()[-1] if (dl.stdout or "").strip() else None
+    # sh() 现在返回 bytes,--print 的路径要先解码再取最后一行
+    out = (dl.stdout or b"").decode("utf-8", errors="replace").strip()
+    record["video_path"] = out.splitlines()[-1] if out else None
 
     audio = os.path.join(work, "audio_16k.wav")
     if record.get("video_path") and os.path.isfile(record["video_path"]):
         sh(["ffmpeg", "-y", "-loglevel", "error", "-i", record["video_path"], "-vn", "-ac", "1", "-ar", "16000", audio])
         record["audio_path"] = audio
-        probe = json.loads(sh(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", audio]).stdout)
+        probe = json.loads(sh(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", audio]).stdout.decode())
         record["audio_duration_s"] = probe.get("format", {}).get("duration")
         video_probe = json.loads(
             sh(
@@ -81,7 +83,7 @@ def main():
                     "json",
                     record["video_path"],
                 ]
-            ).stdout
+            ).stdout.decode()
         )
         record["video_stream"] = (video_probe.get("streams") or [{}])[0]
     write_json(os.path.join(work, "video.json"), record)

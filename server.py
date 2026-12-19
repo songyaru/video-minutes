@@ -214,7 +214,7 @@ def worker(job):
     job_id = job["id"]
     store.update(job_id, status="running", message="取元数据…", started_at=time.time())
     try:
-        meta = json.loads(sh(["yt-dlp", "-j", "--no-playlist", url]).stdout)
+        meta = json.loads(sh(["yt-dlp", "-j", "--no-playlist", url]).stdout.decode())
     except SystemExit as err:
         store.update(job_id, status="error", message=f"取元数据失败: {err}")
         return
@@ -233,9 +233,15 @@ def worker(job):
     cmd = [sys.executable, os.path.join(HERE, "batch.py"), url]
     env_extra = {k: str(v) for k, v in (store.config.get("overrides") or {}).items() if v}
     merged = dict(os.environ)
+    # launchd/nohup 起的裸环境 PATH 很窄,补上常见工具落点(yt-dlp 在 ~/.local/bin)
+    paths = merged.get("PATH", "")
+    for extra in (os.path.expanduser("~/.local/bin"), "/opt/homebrew/bin", "/usr/local/bin"):
+        if extra not in paths:
+            paths = f"{paths}:{extra}"
+    merged["PATH"] = paths
     merged.update(env_extra)
     proc = subprocess.Popen(
-        cmd, cwd=HERE, env=merged, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True
+        cmd, cwd=HERE, env=merged, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
     )
     with procs_lock:
         procs[job_id] = proc
@@ -246,11 +252,9 @@ def worker(job):
     lines_lock = threading.Lock()
 
     def drain():
-        while True:
-            raw = proc.stdout.readline()
-            if not raw:
-                break
-            line = raw.rstrip("\n")
+        # 二进制逐行读+容错解码:子任务日志里混进坏字节不能把日志线程炸掉
+        for raw in iter(proc.stdout.readline, b""):
+            line = raw.decode("utf-8", errors="replace").rstrip("\n")
             if not line.strip():
                 continue
             with lines_lock:

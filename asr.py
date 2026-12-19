@@ -132,11 +132,14 @@ def main():
     ]
 
     t0 = time.time()
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    # text=True 会在管道字节流上严格解码,whisper-cli 打到 stderr 的坏字节
+    # 会让整条转写失败(dae998e 只修了 JSON 输出文件这条路径)
+    proc = subprocess.run(cmd, capture_output=True)
+    stderr = proc.stderr.decode("utf-8", errors="replace")
     elapsed = time.time() - t0
 
     if proc.returncode != 0:
-        raise SystemExit(f"whisper-cli 失败 (exit {proc.returncode}):\n{proc.stderr[-1500:]}")
+        raise SystemExit(f"whisper-cli 失败 (exit {proc.returncode}):\n{stderr[-1500:]}")
 
     # 读 JSON 输出文件
     json_file = out_prefix + ".json"
