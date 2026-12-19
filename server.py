@@ -213,6 +213,28 @@ def trash_purge(entry):
     return True
 
 
+def trash_minutes(name):
+    """按纪要文件夹名删除:目录移进回收站,同名任务记录一并清掉。"""
+    if not re.fullmatch(r"[^/\\]+", name):
+        return False
+    src = None
+    for root in [work_root()] + alt_roots():
+        cand = os.path.join(root, name)
+        if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, "minutes.html")):
+            src = cand
+            break
+    if not src:
+        return False
+    job = next((j for j in store.jobs if (j.get("minutes") or {}).get("name") == name), None)
+    job_id = (job or {}).get("id") or name
+    trash_job(job_id, src, job)
+    if job:
+        with store.lock:
+            store.jobs = [j for j in store.jobs if j.get("id") != job.get("id")]
+            store.save()
+    return True
+
+
 def kill_job(job_id):
     with procs_lock:
         proc = procs.get(job_id)
@@ -521,6 +543,8 @@ class Handler(BaseHTTPRequestHandler):
         if route.startswith("/trash/"):
             entry = route[len("/trash/") :]
             return self._json({"ok": trash_purge(entry)})
+        if route.startswith("/minutes/"):
+            return self._json({"ok": trash_minutes(route[len("/minutes/") :])})
         if not route.startswith("/jobs/"):
             return self._json({"error": "no such route"}, 404)
         job_id = route[len("/jobs/") :]

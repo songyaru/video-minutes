@@ -114,6 +114,7 @@ function minutesCard(item) {
   actions.className = "row";
   actions.appendChild(link("打开纪要", `${BASE}/file/${encodeURIComponent(item.name)}/minutes.html`));
   actions.appendChild(button("下载", () => downloadByName(item.name)));
+  actions.appendChild(button("删除", () => removeMinutes(item.name)));
   card.appendChild(actions);
   return card;
 }
@@ -236,6 +237,16 @@ async function downloadByName(name) {
 async function removeJob(job) {
   try {
     await api("/jobs/" + job.id, { method: "DELETE" });
+    refresh();
+  } catch (err) {
+    alert("删除失败: " + err.message);
+  }
+}
+
+async function removeMinutes(name) {
+  if (!confirm(`删除「${name}」?产物会移进回收站,可找回。`)) return;
+  try {
+    await api("/minutes/" + encodeURIComponent(name), { method: "DELETE" });
     refresh();
   } catch (err) {
     alert("删除失败: " + err.message);
