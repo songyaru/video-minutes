@@ -493,6 +493,10 @@ class Handler(BaseHTTPRequestHandler):
         work = job.get("work")
         if work and os.path.isdir(work):
             shutil.rmtree(work, ignore_errors=True)
+        try:
+            os.remove(os.path.join(LOG_DIR, job_id + ".log"))
+        except OSError:
+            pass
         store.reset(job_id)
         threading.Thread(target=runner_once, args=(job_id,), daemon=True).start()
         self._json({"ok": True, "job": store.get(job_id)})
