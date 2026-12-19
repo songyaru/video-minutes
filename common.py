@@ -23,6 +23,11 @@ def load_env(path=None):
         if os.path.isdir(extra) and extra not in paths:
             paths.append(extra)
     os.environ["PATH"] = os.pathsep.join(paths)
+    # 插件所在机器的 VM_CLIENT_ROOT 优先于仓库 pipeline.env(计算服务把产物写回客户端)
+    client_root = os.environ.get("VM_CLIENT_ROOT")
+    if client_root:
+        # pipeline.env 由客户端(插件所在机器)提供,配置跟着产物走
+        path = path or os.path.join(os.path.expanduser(client_root), "pipeline.env")
     path = path or os.path.join(HERE, "pipeline.env")
     if not os.path.isfile(path):
         return

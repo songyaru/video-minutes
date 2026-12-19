@@ -65,7 +65,8 @@ async function loadConfig() {
     if (ov.VM_ENDPOINT) $("ovEndpoint").value = ov.VM_ENDPOINT;
     if (ov.VM_MODEL) $("ovModel").value = ov.VM_MODEL;
     if (ov.VM_API_KEY) $("ovKey").value = ov.VM_API_KEY;
-    $("pickRoot").title = `当前:${ov.VM_WORK_ROOT || cfg.work_root || ""}`;
+    if (!$("pickRoot").value) $("pickRoot").value = cfg.client_root || "";
+    $("pickRoot").title = `当前:${cfg.client_root || cfg.work_root || ""}`;
   } catch {
     /* 服务不在时保持占位符 */
   }
@@ -210,23 +211,26 @@ async function retryJob(job) {
   }
 }
 
-// 点按钮弹系统文件夹框(服务代劳),选完即保存生效
-$("pickRoot").onclick = async () => {
+// 产物目录在插件所在机器上,手输保存
+$("pickRoot").addEventListener("change", async () => {
+  const v = $("pickRoot").value.trim();
   try {
-    const data = await api("/pick-dir", { method: "POST" });
-    if (data.canceled) return;
-    $("pickRoot").title = data.path;
-    await postJSON("/config", { overrides: { VM_WORK_ROOT: data.path } });
+    await postJSON("/config", { overrides: { VM_CLIENT_ROOT: v } });
+    await chrome.storage.local.set({ vm_client_root: v });
     refresh();
   } catch (err) {
-    alert("设置目录失败: " + err.message);
+    alert("保存目录失败: " + err.message);
   }
-};
+});
 
 $("openDir").onclick = async () => {
   try {
     const data = await api("/open-dir", { method: "POST" });
-    $("srv").textContent = `已打开 ${data.path}`;
+    if (data.client) {
+      $("srv").textContent = `目录在插件所在机器:${data.path}`;
+    } else {
+      $("srv").textContent = `已打开 ${data.path}`;
+    }
     setTimeout(refresh, 2500);
   } catch (err) {
     alert("打不开目录: " + err.message);
@@ -248,7 +252,7 @@ $("go").onclick = async () => {
   if (!url || !/^https?:/.test(url)) return alert("先填一个视频地址");
   $("go").disabled = true;
   try {
-    await postJSON("/jobs", { url, title: $("page").textContent });
+    await postJSON("/jobs", { url, title: $("page").textContent, client_root: $("pickRoot").value.trim() });
     $("url").value = "";
     await refresh();
   } catch (err) {

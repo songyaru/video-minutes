@@ -23,7 +23,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 chrome.runtime.onStartup.addListener(() => chrome.alarms.create("vm-poll", { periodInMinutes: 0.25 }));
 
 async function submit(url, title) {
-  const data = await postJSON("/jobs", { url, title });
+  const { vm_client_root = "" } = await chrome.storage.local.get("vm_client_root");
+  const data = await postJSON("/jobs", { url, title, client_root: vm_client_root });
   await cacheJobs([data.job]);
   return data;
 }

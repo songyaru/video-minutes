@@ -26,10 +26,37 @@ STAGES = ["fetch", "frames", "asr", "vlm", "report"]
 STAGE_CN = {"fetch": "取片", "frames": "抽帧", "asr": "转写", "vlm": "视觉纪要", "report": "汇总"}
 
 
+CLIENT_ROOT = os.path.expanduser("~/.video-minutes")
+
+
 def work_root():
     """生效的产物目录:插件里的覆盖优先,否则 pipeline.env / 默认值。"""
     ov = (store.config.get("overrides") or {}).get("VM_WORK_ROOT")
     return os.path.expanduser(ov or env("VM_WORK_ROOT", "~/video-minutes"))
+
+
+def client_root(job=None):
+    """客户端(插件所在机器)的产物目录:任务登记优先,其次服务配置;本地模式为空串。"""
+    return str((job or {}).get("client_root") or (store.config.get("overrides") or {}).get("VM_CLIENT_ROOT") or "").strip()
+
+
+def sync_client(client, root, name):
+    """把客户端终稿(pipeline.env 与 <name>.md/.html)拉回计算服务,插件才能看。"""
+    if not client or not os.path.isdir(client):
+        return
+    try:
+        env_src = os.path.join(client, "pipeline.env")
+        if os.path.isfile(env_src):
+            os.makedirs(CLIENT_ROOT, exist_ok=True)
+            shutil.copy2(env_src, os.path.join(CLIENT_ROOT, "pipeline.env"))
+        for ext in (".md", ".html"):
+            src = os.path.join(root, name + ext)
+            if os.path.isfile(src):
+                dst = os.path.join(CLIENT_ROOT, name + ext)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst)
+    except OSError:
+        pass
 
 
 def alt_roots():
@@ -201,7 +228,7 @@ def minutes_of(work, root=None):
 
 def list_minutes(limit=60):
     rows, seen = [], set()
-    for root in [work_root()] + alt_roots():
+    for root in [work_root(), CLIENT_ROOT] + alt_roots():
         if not os.path.isdir(root):
             continue
         for name in os.listdir(root):
@@ -245,6 +272,10 @@ def worker(job):
             paths = f"{paths}:{extra}"
     merged["PATH"] = paths
     merged.update(env_extra)
+    # 客户端模式:产物与配置都写回插件所在机器的目录,终稿由 sync_client 拉回
+    client = client_root(job)
+    if client and os.path.isdir(client):
+        merged["VM_CLIENT_ROOT"] = client
     proc = subprocess.Popen(
         cmd, cwd=HERE, env=merged, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
     )
@@ -309,13 +340,18 @@ def worker(job):
     code = proc.returncode
     ok = code == 0 and "report" in done
     missing = [s for s in STAGES if s not in done]
+    minutes = minutes_of(work, root) if work else {}
+    client = client_root(job)
+    if client and ok and work:
+        sync_client(client, root, os.path.basename(work))
+        minutes = minutes_of(work, CLIENT_ROOT) if os.path.isfile(os.path.join(CLIENT_ROOT, os.path.basename(work) + ".html")) else minutes
     store.update(
         job_id,
         status="done" if ok else "error",
         work=work,
         stages={s: (s in done) for s in STAGES},
         elapsed_s=elapsed,
-        minutes=minutes_of(work, root) if work else {},
+        minutes=minutes,
         exit_code=code,
         message="纪要已生成" if ok else f"停在{'/'.join(STAGE_CN[s] for s in missing) or '未知环节'}(退出码 {code})",
         finished_at=time.time(),
@@ -371,12 +407,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "work_root": work_root(), "python": sys.version.split()[0], "repo": HERE})
             return
         if route == "/config":
+            ov = store.config.get("overrides") or {}
             self._json(
                 {
                     "endpoint": env("VM_ENDPOINT"),
                     "model": env("VM_MODEL"),
                     "work_root": work_root(),
-                    "overrides": store.config.get("overrides") or {},
+                    "client_root": client_root(),
+                    "overrides": ov,
                     "asr": {"model": env("VM_ASR_MODEL"), "beam": env("VM_ASR_BEAM"), "engine": "whisper.cpp"},
                 }
             )
@@ -409,11 +447,19 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/config":
             return self._post_config()
         if route == "/open-dir":
+            # 客户端模式:目录在插件所在机器上,服务这边打不开,返回提示让插件本地处理
+            client = client_root()
+            if client:
+                return self._json({"client": True, "path": client})
             root = work_root()
             os.makedirs(root, exist_ok=True)
             open_in_file_manager(root)
             return self._json({"ok": True, "path": root})
         if route == "/pick-dir":
+            client = client_root()
+            if client:
+                # 客户端模式:选择框弹在服务机器上没有意义,让插件本地处理
+                return self._json({"client": True, "path": client})
             path, err = pick_folder()
             if err:
                 return self._json({"error": err}, 500)
@@ -456,6 +502,15 @@ class Handler(BaseHTTPRequestHandler):
                     roots.append(old_root)
             if ov.get("VM_WORK_ROOT"):
                 os.makedirs(os.path.expanduser(ov["VM_WORK_ROOT"]), exist_ok=True)
+        client = str(incoming.get("VM_CLIENT_ROOT") or "").strip()
+        if client:
+            ov["VM_CLIENT_ROOT"] = client
+            os.makedirs(client, exist_ok=True)
+            # 客户端的 pipeline.env 拷一份进服务配置根,流水线与终稿定位都认它
+            env_src = os.path.join(client, "pipeline.env")
+            if os.path.isfile(env_src):
+                os.makedirs(CLIENT_ROOT, exist_ok=True)
+                shutil.copy2(env_src, os.path.join(CLIENT_ROOT, "pipeline.env"))
         store.save()
         self._json({"ok": True, "overrides": ov, "work_root": work_root()})
 
@@ -479,6 +534,9 @@ class Handler(BaseHTTPRequestHandler):
             "created_at": time.time(),
             "started_at": 0.0,
         }
+        client = str(body.get("client_root") or "").strip()
+        if client:
+            job["client_root"] = client
         store.add(job)
         threading.Thread(target=runner_once, args=(job_id,), daemon=True).start()
         self._json({"id": job_id, "job": job})
@@ -498,12 +556,18 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
         store.reset(job_id)
+        job = store.get(job_id)
+        if job and not job.get("client_root"):
+            client = client_root()
+            if client:
+                job["client_root"] = client
+                store.update(job_id, client_root=client)
         threading.Thread(target=runner_once, args=(job_id,), daemon=True).start()
         self._json({"ok": True, "job": store.get(job_id)})
 
     def _serve_minutes_file(self, rel):
         """当前目录找不到就去历史目录找:换过保存目录后旧纪要的链接不能断。"""
-        for root in [work_root()] + alt_roots():
+        for root in [work_root(), CLIENT_ROOT] + alt_roots():
             target = os.path.normpath(os.path.join(root, urllib.parse.unquote(rel)))
             if inside(root, target) and os.path.isfile(target):
                 return self._send_bytes(target)
