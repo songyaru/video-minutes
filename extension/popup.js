@@ -246,7 +246,8 @@ async function removeJob(job) {
 async function removeMinutes(name) {
   try {
     await api("/minutes/" + encodeURIComponent(name), { method: "DELETE" });
-    refresh();
+    await refresh();
+    if (trashOpen) await loadTrash();
   } catch (err) {
     alert("删除失败: " + err.message);
   }
@@ -265,7 +266,8 @@ $("clearJobs").onclick = async () => {
   if (!confirm("清空所有已结束的任务?产物文件会移进回收站(.trash),可找回。")) return;
   try {
     await api("/jobs", { method: "DELETE" });
-    refresh();
+    await refresh();
+    if (trashOpen) await loadTrash();
   } catch (err) {
     alert("清空失败: " + err.message);
   }
