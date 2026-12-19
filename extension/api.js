@@ -23,8 +23,3 @@ async function api(path, init) {
 const get = (path) => api(path);
 const postJSON = (path, body) =>
   api(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) });
-
-async function minutesFile(name, kind) {
-  const base = await getBase();
-  return `${base}/file/${encodeURIComponent(name)}.${kind === "md" ? "md" : "html"}`;
-}

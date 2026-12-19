@@ -18,7 +18,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from common import HERE, env, load_env, read_json, sh
+from common import HERE, env, load_env, read_json, sh, write_json
 
 STATE_FILE = os.path.join(HERE, ".server-state.json")
 LOG_DIR = os.path.join(HERE, ".job-logs")
@@ -83,7 +83,7 @@ class Store:
             job = next((j for j in self.jobs if j["id"] == job_id), None)
             self.jobs = [j for j in self.jobs if j["id"] != job_id]
             self.save()
-        trash_job(job_id, (job or {}).get("work"))
+        trash_job(job_id, (job or {}).get("work"), job)
 
     def reset(self, job_id):
         """重试前把任务记录复位成刚入队的样子,进度条与报错不带到下一轮。"""
@@ -115,7 +115,7 @@ class Store:
             self.jobs = [j for j in self.jobs if j["status"] in ("queued", "running")]
             self.save()
         for job in gone:
-            trash_job(job["id"], job.get("work"))
+            trash_job(job["id"], job.get("work"), job)
         return len(gone)
 
 
@@ -125,8 +125,8 @@ procs = {}
 procs_lock = threading.Lock()
 
 
-def trash_job(job_id, work):
-    """删除任务时把工作目录与日志移进回收站(.trash),不真删,可找回。"""
+def trash_job(job_id, work, job=None):
+    """删除任务时把工作目录、日志与任务记录移进回收站(.trash),不真删,可找回。"""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     dest = os.path.join(TRASH_DIR, f"{stamp}-{job_id}")
     os.makedirs(TRASH_DIR, exist_ok=True)
@@ -140,6 +140,11 @@ def trash_job(job_id, work):
         try:
             shutil.move(log, os.path.join(dest, os.path.basename(log)))
         except (OSError, shutil.Error):
+            pass
+    if job:
+        try:
+            write_json(os.path.join(dest, "job.json"), job)
+        except OSError:
             pass
 
 
@@ -164,18 +169,39 @@ def list_trash():
 
 
 def trash_restore(entry):
-    """把回收站里的纪要文件夹移回产物根目录。"""
+    """把回收站里的纪要文件夹与任务记录移回:文件夹回产物根目录,记录回任务表。"""
     src = os.path.join(TRASH_DIR, entry)
     if not re.fullmatch(r"[\w.\-]+", entry) or not os.path.isdir(src):
         return False
+    moved = False
+    restored_name = ""
     for sub in os.listdir(src):
         if os.path.isfile(os.path.join(src, sub, "minutes.html")):
             dst = os.path.join(work_root(), sub)
             if os.path.exists(dst):
                 return False
             shutil.move(os.path.join(src, sub), dst)
-            return True
-    return False
+            moved = True
+            restored_name = sub
+    job_file = os.path.join(src, "job.json")
+    if os.path.isfile(job_file):
+        try:
+            job = read_json(job_file, {})
+        except ValueError:
+            job = {}
+        if job.get("id"):
+            # 还原的任务标记为已完成,产物路径指向移回后的位置
+            job["status"] = "done"
+            job["work"] = os.path.join(work_root(), restored_name) if moved else job.get("work")
+            store.add(job)
+    # 日志也一起放回
+    for f in os.listdir(src):
+        if f.endswith(".log"):
+            try:
+                shutil.move(os.path.join(src, f), os.path.join(LOG_DIR, f))
+            except (OSError, shutil.Error):
+                pass
+    return moved or os.path.isfile(job_file)
 
 
 def trash_purge(entry):
@@ -399,11 +425,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Cache-Control", "no-store")
 
-    def _send(self, code, body=b"", ctype="application/json; charset=utf-8"):
+    def _send(self, code, body=b"", ctype="application/json; charset=utf-8", extra=None):
         self.send_response(code)
         self._cors()
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -457,6 +485,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route.startswith("/file/"):
             return self._serve_minutes_file(route[len("/file/"):])
+        if route.startswith("/download/"):
+            return self._serve_download(route[len("/download/") :])
         if route.startswith("/jobs/") and route.endswith("/log"):
             job_id = route[len("/jobs/") : -len("/log")]
             if not re.fullmatch(r"[0-9a-f]+", job_id):
@@ -572,6 +602,39 @@ class Handler(BaseHTTPRequestHandler):
             if inside(root, target) and os.path.isfile(target):
                 return self._send_bytes(target)
         return self._json({"error": "文件不存在"}, 404)
+
+    def _serve_download(self, name):
+        """把某个视频的整个产物文件夹打成 zip 下载。"""
+        name = urllib.parse.unquote(name)
+        if not re.fullmatch(r"[^/\\]+", name):
+            return self._json({"error": "bad name"}, 400)
+        src = None
+        for root in [work_root()] + alt_roots():
+            cand = os.path.join(root, name)
+            if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, "minutes.html")):
+                src = cand
+                break
+        if not src:
+            return self._json({"error": "没有这个纪要"}, 404)
+        import io
+        import zipfile
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for dirpath, _dirs, files in os.walk(src):
+                for fn in files:
+                    full = os.path.join(dirpath, fn)
+                    zf.write(full, os.path.relpath(full, os.path.dirname(src)))
+        data = buf.getvalue()
+        self._send(
+            200,
+            data,
+            "application/zip",
+            extra={
+                "Content-Disposition": f'attachment; filename="{urllib.parse.quote(name)}.zip"; filename*=UTF-8\'\'{urllib.parse.quote(name)}.zip',
+                "Content-Length": str(len(data)),
+            },
+        )
 
     def _send_bytes(self, target):
         ctype = {

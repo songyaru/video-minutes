@@ -6,6 +6,9 @@ let timer = null;
 let BASE = "http://127.0.0.1:8790";
 // 任务列表每 3 秒整份重绘,展开的日志要靠它活过下一次重绘
 const openLogs = new Set();
+// 任务区主数据:目录里实际存在的纪要(/minutes);任务记录(/jobs)只用来补进度与操作
+let minutesList = [];
+let jobsList = [];
 
 // 服务不在线时给一句最简提示,命令直接写在文案里,不再单独放复制框
 function showSrvHint(online) {
@@ -42,13 +45,15 @@ const cached = () => chrome.storage.local.get("vm_jobs").then(({ vm_jobs = [] })
 
 async function refresh() {
   try {
-    const data = await get("/jobs");
+    const [m, j] = await Promise.all([get("/minutes"), get("/jobs")]);
     BASE = await getBase();
+    minutesList = m.minutes || [];
+    jobsList = j.jobs || [];
     $("dot").className = "dot on";
-    $("srv").textContent = `在线 · ${data.jobs.length} 条任务`;
+    $("srv").textContent = `在线 · ${minutesList.length} 份纪要`;
     showSrvHint(true);
-    await chrome.storage.local.set({ vm_jobs: data.jobs });
-    render(data.jobs);
+    await chrome.storage.local.set({ vm_jobs: jobsList });
+    render();
     await loadConfig();
   } catch (err) {
     $("dot").className = "dot off";
@@ -72,13 +77,46 @@ async function loadConfig() {
 
 function render(jobs) {
   const box = $("jobs");
-  if (!jobs || !jobs.length) {
-    box.innerHTML = '<div class="empty">还没有任务。打开一个视频页,点上面的「生成纪要」</div>';
+  if (!jobs) jobs = minutesList;
+  if (!jobs.length) {
+    box.innerHTML = '<div class="empty">还没有纪要。打开一个视频页,点上面的「生成纪要」</div>';
     return;
   }
   box.textContent = "";
-  for (const job of jobs) box.appendChild(jobCard(job));
+  for (const item of jobs) box.appendChild(itemCard(item));
   if (trashOpen) loadTrash();
+}
+
+function findJob(name) {
+  return jobsList.find((j) => (j.minutes || {}).name === name) || null;
+}
+
+function itemCard(item) {
+  // 目录纪要为主数据;有同名任务记录时附上进度与操作
+  const job = findJob(item.name);
+  if (job) return jobCard(job);
+  return minutesCard(item);
+}
+
+function minutesCard(item) {
+  const card = document.createElement("div");
+  card.className = "job";
+  const title = document.createElement("div");
+  title.className = "title";
+  title.textContent = item.name;
+  card.appendChild(title);
+  const tags = document.createElement("div");
+  tags.className = "tags";
+  tags.appendChild(tag("纪要"));
+  if (item.size) tags.appendChild(tag(`${(item.size / 1024).toFixed(0)}KB`));
+  card.appendChild(tags);
+  const actions = document.createElement("div");
+  actions.className = "row";
+  actions.appendChild(link("打开纪要", `${BASE}/file/${encodeURIComponent(item.name)}/minutes.html`));
+  actions.appendChild(button("下载", () => downloadByName(item.name)));
+  actions.appendChild(button("复制 Markdown", () => copyMdByName(item.name)));
+  card.appendChild(actions);
+  return card;
 }
 
 function jobCard(job) {
@@ -118,6 +156,7 @@ function jobCard(job) {
   const mName = (job.minutes || {}).name;
   const active = job.status === "running" || job.status === "queued";
   if (mName && !active) actions.appendChild(link("打开纪要", `${BASE}/file/${encodeURIComponent(mName)}/minutes.html`));
+  if (mName && !active) actions.appendChild(button("下载", () => downloadMinutes(job)));
   if (mName && !active) actions.appendChild(button("复制 Markdown", () => copyMd(job)));
   if (job.log_tail) actions.appendChild(button("看日志", () => toggleLog(card, job)));
   if (job.status === "error") actions.appendChild(button("重试", () => retryJob(job)));
@@ -183,12 +222,30 @@ async function toggleLog(card, job) {
 }
 
 async function copyMd(job) {
+  await copyMdByName(job.minutes.name);
+}
+
+async function copyMdByName(name) {
   try {
     const base = await getBase();
-    const res = await fetch(`${base}/file/${encodeURIComponent(job.minutes.name)}/minutes.md`);
+    const res = await fetch(`${base}/file/${encodeURIComponent(name)}/minutes.md`);
     await navigator.clipboard.writeText(await res.text());
   } catch (err) {
     alert("复制失败: " + err.message);
+  }
+}
+
+async function downloadMinutes(job) {
+  await downloadByName(job.minutes.name);
+}
+
+async function downloadByName(name) {
+  try {
+    const base = await getBase();
+    // 直接开下载链接,浏览器接管保存
+    window.open(`${base}/download/${encodeURIComponent(name)}`, "_blank");
+  } catch (err) {
+    alert("下载失败: " + err.message);
   }
 }
 
