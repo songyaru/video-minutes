@@ -18,6 +18,9 @@ function showSrvHint(online) {
 async function init() {
   const { vm_base } = await chrome.storage.local.get("vm_base");
   $("base").value = vm_base || "http://127.0.0.1:8790";
+  const { vm_client_root = "" } = await chrome.storage.local.get("vm_client_root");
+  vmClientRoot = vm_client_root;
+  $("pickRoot").value = vm_client_root;
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab && tab.url && /^https?:/.test(tab.url)) {
@@ -66,11 +69,13 @@ async function loadConfig() {
     if (ov.VM_ENDPOINT) $("ovEndpoint").value = ov.VM_ENDPOINT;
     if (ov.VM_MODEL) $("ovModel").value = ov.VM_MODEL;
     if (ov.VM_API_KEY) $("ovKey").value = ov.VM_API_KEY;
-    vmClientRoot = cfg.client_root || "";
-    $("pickRoot").title = `当前:${vmClientRoot || cfg.work_root || ""}`;
   } catch {
     /* 服务不在时保持占位符 */
   }
+  // 纪要目录是纯本地配置,不走服务
+  const { vm_client_root = "" } = await chrome.storage.local.get("vm_client_root");
+  vmClientRoot = vm_client_root;
+  $("pickRoot").value = vm_client_root;
 }
 
 function render(jobs) {
@@ -212,33 +217,19 @@ async function retryJob(job) {
   }
 }
 
-// 产物目录在插件所在机器上,手输一次记住;按钮沿用原样
-$("pickRoot").onclick = async () => {
-  const v = prompt("纪要保存目录(插件所在机器):", vmClientRoot || "~/video-minutes");
-  if (v === null) return;
-  const path = v.trim();
-  try {
-    await postJSON("/config", { overrides: { VM_CLIENT_ROOT: path } });
-    vmClientRoot = path;
-    await chrome.storage.local.set({ vm_client_root: path });
-    $("pickRoot").title = `当前:${path}`;
-    refresh();
-  } catch (err) {
-    alert("保存目录失败: " + err.message);
-  }
-};
+// 纪要目录纯本地:改输入框即存,提交任务时随请求带上
+$("pickRoot").addEventListener("change", async () => {
+  vmClientRoot = $("pickRoot").value.trim();
+  await chrome.storage.local.set({ vm_client_root: vmClientRoot });
+});
 
 $("openDir").onclick = async () => {
+  const path = vmClientRoot || "~/video-minutes";
   try {
-    const data = await api("/open-dir", { method: "POST" });
-    if (data.client) {
-      $("srv").textContent = `目录在插件所在机器:${data.path}`;
-    } else {
-      $("srv").textContent = `已打开 ${data.path}`;
-    }
-    setTimeout(refresh, 2500);
-  } catch (err) {
-    alert("打不开目录: " + err.message);
+    await navigator.clipboard.writeText(path);
+    $("srv").textContent = `已复制目录路径:${path}(扩展无权限直接打开 Finder,请手动前往)`;
+  } catch {
+    $("srv").textContent = `纪要保存目录:${path}`;
   }
 };
 
