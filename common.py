@@ -45,20 +45,72 @@ def num(key, default):
     return float(env(key, str(default)))
 
 
-def work_dir_name(root, meta, url):
-    """视频工作目录名:标题净化;同名但不同视频(id 不同)时追加 BV id 防撞。"""
-    title = (meta.get("title") or "").strip()
-    safe = re.sub(r'[/\\:*?"<>|\n\r\t]', "_", title)
-    safe = re.sub(r"\s+", " ", safe).strip()[:80]
+def _col_width(ch):
+    """显示宽度粗算:CJK/全角算 2 列,其余 1 列。"""
+    return 2 if ord(ch) > 0x2e7f else 1
+
+
+def short_dir_name(title, channel="", limit=48):
+    """标题 → 精简目录名:去频道后缀、净化文件系统麻烦字符、按显示宽度截断。"""
+    safe = re.sub(r'[\x00-\x1f\x7f/\\:*?"<>|]', " ", title or "")
+    safe = re.sub(r"\s+", " ", safe).strip()
+    # "标题 - 频道名…"式的尾部后缀:最后一段分隔符后以频道名开头就整段去掉
+    ch = re.sub(r"\s+", " ", str(channel or "")).strip().lower()
+    if ch:
+        for sep in (" - ", " | ", " – ", " — "):
+            pos = safe.lower().rfind(sep)
+            if pos > 0 and safe[pos + len(sep) :].lower().startswith(ch):
+                safe = safe[:pos].rstrip(" -|–—")
+                break
+    safe = safe.strip(" .")
     if not safe:
-        return os.path.join(root, re.sub(r"[^A-Za-z0-9._-]", "_", str(meta.get("id") or "video"))[:80])
+        return ""
+    used, cut = 0, None
+    for i, chx in enumerate(safe):
+        used += _col_width(chx)
+        if used > limit:
+            cut = i
+            break
+    if cut is None:
+        return safe
+    head = safe[:cut]
+    # 截断点附近正好有空格就退到空格处,别把英文单词拦腰切断
+    sp = head.rfind(" ")
+    if sp != -1 and cut - sp <= 12:
+        head = head[:sp]
+    return head.rstrip(" -|–—") + "…"
+
+
+def work_dir_name(root, meta, url):
+    """视频工作目录名:精简标题;同一视频(id 相同)直接复用已有目录,不同视频同名时追加短 id 防撞。"""
+    vid = str(meta.get("id") or "")
+    # 同一视频的目录已存在就直接用(目录名可能是旧版规则生成的,重跑不该另起炉灶)
+    if vid:
+        try:
+            for name in os.listdir(root):
+                meta_path = os.path.join(root, name, "video.json")
+                if not os.path.isfile(meta_path):
+                    continue
+                try:
+                    old = read_json(meta_path, {})
+                except ValueError:
+                    continue  # 正在写入的半截 json,跳过
+                if str(old.get("id") or "") == vid:
+                    return os.path.join(root, name)
+        except OSError:
+            pass
+    safe = short_dir_name(meta.get("title"), meta.get("uploader") or meta.get("channel") or "")
+    if not safe:
+        safe = re.sub(r"[^A-Za-z0-9._-]", "_", vid or "video")[:40]
     cand = os.path.join(root, safe)
     if os.path.isdir(cand):
-        old = read_json(os.path.join(cand, "video.json"), {})
-        old_id = str(old.get("id") or "")
+        try:
+            old_id = str(read_json(os.path.join(cand, "video.json"), {}).get("id") or "")
+        except ValueError:
+            old_id = ""
         # 只有"确实登记过别的视频"才防撞;失败运行留下的空目录直接复用,否则名字会莫名多一串 ID
-        if old_id and old_id != str(meta.get("id") or ""):
-            safe = f"{safe}_{meta.get('id') or 'video'}"
+        if old_id and old_id != vid:
+            safe = f"{safe}_{(vid or 'video')[:8]}"
     return os.path.join(root, safe)
 
 
