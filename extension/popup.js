@@ -78,6 +78,7 @@ function render(jobs) {
   }
   box.textContent = "";
   for (const job of jobs) box.appendChild(jobCard(job));
+  if (trashOpen) loadTrash();
 }
 
 function jobCard(job) {
@@ -218,6 +219,82 @@ $("clearJobs").onclick = async () => {
     alert("清空失败: " + err.message);
   }
 };
+
+let trashOpen = false;
+$("trashBtn").onclick = async () => {
+  trashOpen = !trashOpen;
+  render(await cached());
+  if (trashOpen) await loadTrash();
+};
+
+async function loadTrash() {
+  const box = $("trashBox");
+  if (!box) return;
+  box.textContent = "加载中…";
+  try {
+    const base = await getBase();
+    const res = await fetch(`${base}/trash`);
+    const data = await res.json();
+    renderTrash(data.trash || []);
+  } catch (err) {
+    box.textContent = "回收站读不到: " + err.message;
+  }
+}
+
+function renderTrash(rows) {
+  let box = $("trashBox");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "trashBox";
+    box.className = "card";
+    $("jobs").parentNode.appendChild(box);
+  }
+  box.textContent = "";
+  const head = document.createElement("div");
+  head.className = "row between";
+  const h = document.createElement("h2");
+  h.textContent = "回收站";
+  head.appendChild(h);
+  box.appendChild(head);
+  if (!rows.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = "回收站是空的";
+    box.appendChild(empty);
+    return;
+  }
+  for (const row of rows) {
+    const item = document.createElement("div");
+    item.className = "job";
+    const title = document.createElement("div");
+    title.className = "title";
+    title.textContent = row.name || row.id;
+    item.appendChild(title);
+    const actions = document.createElement("div");
+    actions.className = "row";
+    if (row.name) actions.appendChild(link("打开纪要", `${BASE}/file/${encodeURIComponent(row.name)}/minutes.html`));
+    actions.appendChild(button("还原", async () => {
+      try {
+        await api(`/trash/${encodeURIComponent(row.id)}/restore`, { method: "POST" });
+        await loadTrash();
+        refresh();
+      } catch (err) {
+        alert("还原失败: " + err.message);
+      }
+    }));
+    actions.appendChild(button("彻底删除", async () => {
+      if (!confirm(`彻底删除「${row.name || row.id}」?这个操作不可恢复。`)) return;
+      try {
+        await api(`/trash/${encodeURIComponent(row.id)}`, { method: "DELETE" });
+        await loadTrash();
+      } catch (err) {
+        alert("删除失败: " + err.message);
+      }
+    }));
+    item.appendChild(actions);
+    box.appendChild(item);
+  }
+}
 
 $("go").onclick = async () => {
   const url = ($("url").value || "").trim() || $("url").dataset.tabUrl;

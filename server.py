@@ -143,6 +143,50 @@ def trash_job(job_id, work):
             pass
 
 
+def list_trash():
+    """回收站里的条目:每个 .trash/<时间戳>-<id>/ 目录一项。"""
+    if not os.path.isdir(TRASH_DIR):
+        return []
+    rows = []
+    for entry in os.listdir(TRASH_DIR):
+        path = os.path.join(TRASH_DIR, entry)
+        if not os.path.isdir(path):
+            continue
+        # 目录里第一个含 minutes.html 的子目录就是纪要文件夹
+        name = ""
+        for sub in os.listdir(path):
+            if os.path.isfile(os.path.join(path, sub, "minutes.html")):
+                name = sub
+                break
+        rows.append({"id": entry, "name": name, "mtime": os.path.getmtime(path)})
+    rows.sort(key=lambda r: -r["mtime"])
+    return rows
+
+
+def trash_restore(entry):
+    """把回收站里的纪要文件夹移回产物根目录。"""
+    src = os.path.join(TRASH_DIR, entry)
+    if not re.fullmatch(r"[\w.\-]+", entry) or not os.path.isdir(src):
+        return False
+    for sub in os.listdir(src):
+        if os.path.isfile(os.path.join(src, sub, "minutes.html")):
+            dst = os.path.join(work_root(), sub)
+            if os.path.exists(dst):
+                return False
+            shutil.move(os.path.join(src, sub), dst)
+            return True
+    return False
+
+
+def trash_purge(entry):
+    """真删回收站里的某个条目。"""
+    src = os.path.join(TRASH_DIR, entry)
+    if not re.fullmatch(r"[\w.\-]+", entry) or not os.path.isdir(src):
+        return False
+    shutil.rmtree(src, ignore_errors=True)
+    return True
+
+
 def kill_job(job_id):
     with procs_lock:
         proc = procs.get(job_id)
@@ -408,6 +452,9 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/minutes":
             self._json({"minutes": list_minutes()})
             return
+        if route == "/trash":
+            self._json({"trash": list_trash()})
+            return
         if route.startswith("/file/"):
             return self._serve_minutes_file(route[len("/file/"):])
         if route.startswith("/jobs/") and route.endswith("/log"):
@@ -429,12 +476,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_retry(route[len("/jobs/") : -len("/retry")])
         if route == "/config":
             return self._post_config()
+        if route.startswith("/trash/") and route.endswith("/restore"):
+            entry = route[len("/trash/") : -len("/restore")]
+            return self._json({"ok": trash_restore(entry)})
+        if route.startswith("/trash/"):
+            entry = route[len("/trash/") :]
+            return self._json({"ok": trash_purge(entry)})
         self._json({"error": "no such route"}, 404)
 
     def do_DELETE(self):
         route = urllib.parse.urlparse(self.path).path
         if route == "/jobs":
             return self._json({"removed": store.clear_finished()})
+        if route.startswith("/trash/"):
+            entry = route[len("/trash/") :]
+            return self._json({"ok": trash_purge(entry)})
         if not route.startswith("/jobs/"):
             return self._json({"error": "no such route"}, 404)
         job_id = route[len("/jobs/") :]
