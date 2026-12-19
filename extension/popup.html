@@ -58,6 +58,11 @@
       .fld { display: block; font-size: 12px; color: #444; margin: 8px 0 4px; }
       /* 日志尾部本来只留 12 行,全展开不裁剪,不出现滚动条 */
       pre { background: #f7f7f8; padding: 8px; border-radius: 6px; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
+      /* 回收站面板从右滑入,与任务列表分开 */
+      .sliderWrap { overflow: hidden; }
+      .slider { display: flex; align-items: flex-start; width: 200%; transition: transform 0.25s ease; }
+      .slider.showTrash { transform: translateX(-50%); }
+      .pane { width: 50%; flex: none; }
     </style>
   </head>
   <body>
@@ -98,7 +103,7 @@
 
     </div>
 
-    <div class="card">
+    <div class="card" id="cardTasks">
       <div class="row between">
         <h2>任务</h2>
         <div>
@@ -107,7 +112,18 @@
           <button id="trashBtn">回收站</button>
         </div>
       </div>
-      <div id="jobs"><div class="empty">还没有任务</div></div>
+      <div class="sliderWrap">
+        <div class="slider" id="slider">
+          <div class="pane"><div id="jobs"><div class="empty">还没有任务</div></div></div>
+          <div class="pane">
+            <div class="row between">
+              <h2>回收站</h2>
+              <button id="trashClose">关闭</button>
+            </div>
+            <div id="trashBox"></div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <script src="api.js"></script>

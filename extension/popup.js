@@ -28,8 +28,8 @@ async function init() {
     $("page").textContent = hostOf(tab.url);
   }
 
+  // refresh() 在线渲染目录纪要、离线回落缓存,这里不再额外用缓存盖一遍
   await refresh();
-  render(await cached());
   timer = setInterval(refresh, 3000);
 }
 
@@ -84,7 +84,7 @@ function render(jobs) {
   }
   box.textContent = "";
   for (const item of jobs) box.appendChild(itemCard(item));
-  if (trashOpen) loadTrash();
+  if (viewTrash) loadTrash();
 }
 
 function findJob(name) {
@@ -247,7 +247,7 @@ async function removeMinutes(name) {
   try {
     await api("/minutes/" + encodeURIComponent(name), { method: "DELETE" });
     await refresh();
-    if (trashOpen) await loadTrash();
+    if (viewTrash) await loadTrash();
   } catch (err) {
     alert("删除失败: " + err.message);
   }
@@ -267,18 +267,33 @@ $("clearJobs").onclick = async () => {
   try {
     await api("/jobs", { method: "DELETE" });
     await refresh();
-    if (trashOpen) await loadTrash();
+    if (viewTrash) await loadTrash();
   } catch (err) {
     alert("清空失败: " + err.message);
   }
 };
 
-let trashOpen = false;
-$("trashBtn").onclick = async () => {
-  trashOpen = !trashOpen;
-  render(await cached());
-  if (trashOpen) await loadTrash();
-};
+// 回收站是独立视图:点最右侧「回收站」从右滑入,「关闭」或右滑回任务列表
+let viewTrash = false;
+function setView(trash) {
+  viewTrash = trash;
+  $("slider").classList.toggle("showTrash", trash);
+  if (trash) loadTrash();
+}
+$("trashBtn").onclick = () => setView(true);
+$("trashClose").onclick = () => setView(false);
+(() => {
+  let x0 = null;
+  const card = $("cardTasks");
+  card.addEventListener("touchstart", (e) => { x0 = e.touches[0].clientX; }, { passive: true });
+  card.addEventListener("touchend", (e) => {
+    if (x0 === null) return;
+    const dx = e.changedTouches[0].clientX - x0;
+    x0 = null;
+    if (dx < -40 && !viewTrash) setView(true);
+    else if (dx > 40 && viewTrash) setView(false);
+  }, { passive: true });
+})();
 
 async function loadTrash() {
   const box = $("trashBox");
@@ -295,20 +310,8 @@ async function loadTrash() {
 }
 
 function renderTrash(rows) {
-  let box = $("trashBox");
-  if (!box) {
-    box = document.createElement("div");
-    box.id = "trashBox";
-    box.className = "card";
-    $("jobs").parentNode.appendChild(box);
-  }
+  const box = $("trashBox");
   box.textContent = "";
-  const head = document.createElement("div");
-  head.className = "row between";
-  const h = document.createElement("h2");
-  h.textContent = "回收站";
-  head.appendChild(h);
-  box.appendChild(head);
   if (!rows.length) {
     const empty = document.createElement("div");
     empty.className = "empty";

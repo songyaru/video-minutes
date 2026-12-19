@@ -54,7 +54,7 @@ async function poll() {
     const old = prev.get(job.id);
     if (old && old.status === "running" && job.status === "done") {
       const mName = (job.minutes || {}).name;
-      notify("纪要生成好了", job.title || job.url, mName ? `${base}/file/${encodeURIComponent(mName)}.html` : "");
+      notify("纪要生成好了", job.title || job.url, mName ? `${base}/file/${encodeURIComponent(mName)}/minutes.html` : "");
     }
     if (old && old.status === "running" && job.status === "error") {
       notify("这条没跑成", job.message || job.url, "");

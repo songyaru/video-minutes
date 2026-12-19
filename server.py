@@ -168,10 +168,17 @@ def list_trash():
     return rows
 
 
+def entry_ok(entry):
+    """回收站条目名来自 .trash 真实目录名,带空格/中文都正常;只挡路径分隔符与点段。"""
+    return bool(entry) and entry not in (".", "..") and "/" not in entry and "\\" not in entry
+
+
 def trash_restore(entry):
     """把回收站里的纪要文件夹与任务记录移回:文件夹回产物根目录,记录回任务表。"""
+    if not entry_ok(entry):
+        return False
     src = os.path.join(TRASH_DIR, entry)
-    if not re.fullmatch(r"[\w.\-]+", entry) or not os.path.isdir(src):
+    if not os.path.isdir(src):
         return False
     moved = False
     restored_name = ""
@@ -184,6 +191,7 @@ def trash_restore(entry):
             moved = True
             restored_name = sub
     job_file = os.path.join(src, "job.json")
+    restored_job = os.path.isfile(job_file)
     if os.path.isfile(job_file):
         try:
             job = read_json(job_file, {})
@@ -201,13 +209,17 @@ def trash_restore(entry):
                 shutil.move(os.path.join(src, f), os.path.join(LOG_DIR, f))
             except (OSError, shutil.Error):
                 pass
-    return moved or os.path.isfile(job_file)
+    # 还原完成后回收站条目本身要消失,不留空壳(job.json 已消费,残日志随条目清掉)
+    shutil.rmtree(src, ignore_errors=True)
+    return moved or restored_job
 
 
 def trash_purge(entry):
     """真删回收站里的某个条目。"""
+    if not entry_ok(entry):
+        return False
     src = os.path.join(TRASH_DIR, entry)
-    if not re.fullmatch(r"[\w.\-]+", entry) or not os.path.isdir(src):
+    if not os.path.isdir(src):
         return False
     shutil.rmtree(src, ignore_errors=True)
     return True
@@ -444,7 +456,7 @@ class Handler(BaseHTTPRequestHandler):
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "content-type")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS, DELETE")
         self.send_header("Cache-Control", "no-store")
 
     def _send(self, code, body=b"", ctype="application/json; charset=utf-8", extra=None):
@@ -529,10 +541,10 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/config":
             return self._post_config()
         if route.startswith("/trash/") and route.endswith("/restore"):
-            entry = route[len("/trash/") : -len("/restore")]
+            entry = urllib.parse.unquote(route[len("/trash/") : -len("/restore")])
             return self._json({"ok": trash_restore(entry)})
         if route.startswith("/trash/"):
-            entry = route[len("/trash/") :]
+            entry = urllib.parse.unquote(route[len("/trash/") :])
             return self._json({"ok": trash_purge(entry)})
         self._json({"error": "no such route"}, 404)
 
@@ -541,10 +553,11 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/jobs":
             return self._json({"removed": store.clear_finished()})
         if route.startswith("/trash/"):
-            entry = route[len("/trash/") :]
+            entry = urllib.parse.unquote(route[len("/trash/") :])
             return self._json({"ok": trash_purge(entry)})
         if route.startswith("/minutes/"):
-            return self._json({"ok": trash_minutes(route[len("/minutes/") :])})
+            # path 不会自动解 %XX,中文纪要名必须以解码后的形式去匹配目录
+            return self._json({"ok": trash_minutes(urllib.parse.unquote(route[len("/minutes/") :]))})
         if not route.startswith("/jobs/"):
             return self._json({"error": "no such route"}, 404)
         job_id = route[len("/jobs/") :]
@@ -625,6 +638,13 @@ class Handler(BaseHTTPRequestHandler):
             target = os.path.normpath(os.path.join(root, urllib.parse.unquote(rel)))
             if inside(root, target) and os.path.isfile(target):
                 return self._send_bytes(target)
+        # 回收站里的纪要也要能预览:扫一遍 .trash 下的条目目录
+        rel = urllib.parse.unquote(rel)
+        if os.path.isdir(TRASH_DIR):
+            for entry in os.listdir(TRASH_DIR):
+                target = os.path.normpath(os.path.join(TRASH_DIR, entry, rel))
+                if inside(TRASH_DIR, target) and os.path.isfile(target):
+                    return self._send_bytes(target)
         return self._json({"error": "文件不存在"}, 404)
 
     def _serve_download(self, name):
