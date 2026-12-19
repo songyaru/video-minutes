@@ -114,7 +114,6 @@ function minutesCard(item) {
   actions.className = "row";
   actions.appendChild(link("打开纪要", `${BASE}/file/${encodeURIComponent(item.name)}/minutes.html`));
   actions.appendChild(button("下载", () => downloadByName(item.name)));
-  actions.appendChild(button("复制 Markdown", () => copyMdByName(item.name)));
   card.appendChild(actions);
   return card;
 }
@@ -157,7 +156,6 @@ function jobCard(job) {
   const active = job.status === "running" || job.status === "queued";
   if (mName && !active) actions.appendChild(link("打开纪要", `${BASE}/file/${encodeURIComponent(mName)}/minutes.html`));
   if (mName && !active) actions.appendChild(button("下载", () => downloadMinutes(job)));
-  if (mName && !active) actions.appendChild(button("复制 Markdown", () => copyMd(job)));
   if (job.log_tail) actions.appendChild(button("看日志", () => toggleLog(card, job)));
   if (job.status === "error") actions.appendChild(button("重试", () => retryJob(job)));
   actions.appendChild(button(active ? "取消" : "删除", () => removeJob(job)));
@@ -218,20 +216,6 @@ async function toggleLog(card, job) {
     if (res.ok) pre.textContent = await res.text();
   } catch (err) {
     /* 拉不到全文就保持展示 log_tail */
-  }
-}
-
-async function copyMd(job) {
-  await copyMdByName(job.minutes.name);
-}
-
-async function copyMdByName(name) {
-  try {
-    const base = await getBase();
-    const res = await fetch(`${base}/file/${encodeURIComponent(name)}/minutes.md`);
-    await navigator.clipboard.writeText(await res.text());
-  } catch (err) {
-    alert("复制失败: " + err.message);
   }
 }
 
