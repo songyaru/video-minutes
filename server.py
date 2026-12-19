@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from common import HERE, env, load_env, read_json, sh
 
 STATE_FILE = os.path.join(HERE, ".server-state.json")
+LOG_DIR = os.path.join(HERE, ".job-logs")
 STAGES = ["fetch", "frames", "asr", "vlm", "report"]
 STAGE_CN = {"fetch": "取片", "frames": "抽帧", "asr": "转写", "vlm": "视觉纪要", "report": "汇总"}
 
@@ -80,6 +81,10 @@ class Store:
         with self.lock:
             self.jobs = [j for j in self.jobs if j["id"] != job_id]
             self.save()
+        try:
+            os.remove(os.path.join(LOG_DIR, job_id + ".log"))
+        except OSError:
+            pass
 
     def reset(self, job_id):
         """重试前把任务记录复位成刚入队的样子,进度条与报错不带到下一轮。"""
@@ -250,6 +255,10 @@ def worker(job):
     # 跑的过程中也要能看日志:后台线程持续收输出,环形缓冲只留最近 30 行
     lines = []
     lines_lock = threading.Lock()
+    # 全量日志落盘,环形缓冲只服务运行中的实时预览
+    os.makedirs(LOG_DIR, exist_ok=True)
+    log_path = os.path.join(LOG_DIR, job_id + ".log")
+    log_fh = open(log_path, "a", encoding="utf-8", errors="replace")
 
     def drain():
         # 二进制逐行读+容错解码:子任务日志里混进坏字节不能把日志线程炸掉
@@ -257,6 +266,8 @@ def worker(job):
             line = raw.decode("utf-8", errors="replace").rstrip("\n")
             if not line.strip():
                 continue
+            log_fh.write(line + "\n")
+            log_fh.flush()
             with lines_lock:
                 lines.append(line)
                 del lines[:-30]
@@ -288,6 +299,7 @@ def worker(job):
 
     with procs_lock:
         procs.pop(job_id, None)
+    log_fh.close()
     if (store.get(job_id) or {}).get("status") == "canceled":
         return
 
@@ -377,6 +389,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route.startswith("/file/"):
             return self._serve_minutes_file(route[len("/file/"):])
+        if route.startswith("/jobs/") and route.endswith("/log"):
+            job_id = route[len("/jobs/") : -len("/log")]
+            if not re.fullmatch(r"[0-9a-f]+", job_id):
+                return self._json({"error": "bad job id"}, 400)
+            path = os.path.join(LOG_DIR, job_id + ".log")
+            if not os.path.isfile(path):
+                return self._json({"error": "没有日志"}, 404)
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                return self._send(200, fh.read().encode("utf-8"), "text/plain; charset=utf-8")
         self._json({"error": "no such route"}, 404)
 
     def do_POST(self):

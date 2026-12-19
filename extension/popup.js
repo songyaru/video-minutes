@@ -162,7 +162,7 @@ function link(text, href) {
   return a;
 }
 
-function toggleLog(card, job) {
+async function toggleLog(card, job) {
   if (openLogs.has(job.id)) {
     openLogs.delete(job.id);
     const pre = card.querySelector("pre");
@@ -171,8 +171,15 @@ function toggleLog(card, job) {
   }
   openLogs.add(job.id);
   const pre = document.createElement("pre");
-  pre.textContent = job.log_tail;
+  pre.textContent = job.log_tail || "加载中…";
   card.appendChild(pre);
+  try {
+    const base = await getBase();
+    const res = await fetch(`${base}/jobs/${encodeURIComponent(job.id)}/log`);
+    if (res.ok) pre.textContent = await res.text();
+  } catch (err) {
+    /* 拉不到全文就保持展示 log_tail */
+  }
 }
 
 async function copyMd(job) {
