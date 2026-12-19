@@ -244,7 +244,6 @@ async function removeJob(job) {
 }
 
 async function removeMinutes(name) {
-  if (!confirm(`删除「${name}」?产物会移进回收站,可找回。`)) return;
   try {
     await api("/minutes/" + encodeURIComponent(name), { method: "DELETE" });
     refresh();
