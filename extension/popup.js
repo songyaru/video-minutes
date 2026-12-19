@@ -4,6 +4,7 @@ const STAGE_LABELS = { fetch: "取片", frames: "抽帧", asr: "转写", vlm: "�
 const $ = (id) => document.getElementById(id);
 let timer = null;
 let BASE = "http://127.0.0.1:8790";
+let vmClientRoot = "";
 // 任务列表每 3 秒整份重绘,展开的日志要靠它活过下一次重绘
 const openLogs = new Set();
 
@@ -65,8 +66,8 @@ async function loadConfig() {
     if (ov.VM_ENDPOINT) $("ovEndpoint").value = ov.VM_ENDPOINT;
     if (ov.VM_MODEL) $("ovModel").value = ov.VM_MODEL;
     if (ov.VM_API_KEY) $("ovKey").value = ov.VM_API_KEY;
-    if (!$("pickRoot").value) $("pickRoot").value = cfg.client_root || "";
-    $("pickRoot").title = `当前:${cfg.client_root || cfg.work_root || ""}`;
+    vmClientRoot = cfg.client_root || "";
+    $("pickRoot").title = `当前:${vmClientRoot || cfg.work_root || ""}`;
   } catch {
     /* 服务不在时保持占位符 */
   }
@@ -211,17 +212,21 @@ async function retryJob(job) {
   }
 }
 
-// 产物目录在插件所在机器上,手输保存
-$("pickRoot").addEventListener("change", async () => {
-  const v = $("pickRoot").value.trim();
+// 产物目录在插件所在机器上,手输一次记住;按钮沿用原样
+$("pickRoot").onclick = async () => {
+  const v = prompt("纪要保存目录(插件所在机器):", vmClientRoot || "~/video-minutes");
+  if (v === null) return;
+  const path = v.trim();
   try {
-    await postJSON("/config", { overrides: { VM_CLIENT_ROOT: v } });
-    await chrome.storage.local.set({ vm_client_root: v });
+    await postJSON("/config", { overrides: { VM_CLIENT_ROOT: path } });
+    vmClientRoot = path;
+    await chrome.storage.local.set({ vm_client_root: path });
+    $("pickRoot").title = `当前:${path}`;
     refresh();
   } catch (err) {
     alert("保存目录失败: " + err.message);
   }
-});
+};
 
 $("openDir").onclick = async () => {
   try {
@@ -252,7 +257,7 @@ $("go").onclick = async () => {
   if (!url || !/^https?:/.test(url)) return alert("先填一个视频地址");
   $("go").disabled = true;
   try {
-    await postJSON("/jobs", { url, title: $("page").textContent, client_root: $("pickRoot").value.trim() });
+    await postJSON("/jobs", { url, title: $("page").textContent, client_root: vmClientRoot });
     $("url").value = "";
     await refresh();
   } catch (err) {
