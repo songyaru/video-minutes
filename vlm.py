@@ -87,17 +87,36 @@ def main():
 
     ep = Endpoint()
     out_dir = os.path.join(work, "segments")
+    # 调用记录按段分片:batch 的视觉闸会并发跑多个 vlm.py 进程,
+    # 共享一份 vlm_log.json 必然读改写丢更新,各写各的就没这个问题
+    log_dir = os.path.join(work, "vlm_log")
     os.makedirs(out_dir, exist_ok=True)
+    os.makedirs(log_dir, exist_ok=True)
     step = frames.get("step_sec")
-    log = read_json(os.path.join(work, "vlm_log.json"), {"calls": []})
+
+    def write_seg_log(index, calls):
+        write_json(
+            os.path.join(log_dir, f"seg_{index:02d}.json"),
+            {
+                "segment": index,
+                "seg_len": seg_len,
+                "endpoint": ep.base,
+                "model": ep.model,
+                "thinking_off": ep.off_thinking,
+                "calls": calls,
+            },
+        )
 
     for item in plan:
         if only and item["index"] != only:
             continue
         path = os.path.join(out_dir, f"seg_{item['index']:02d}.json")
         if os.path.isfile(path):
-            print(f"段 {item['index']:02d} 已存在,跳过(删掉该文件可重跑)")
-            continue
+            old = read_json(path, {})
+            if old.get("seg_len") == seg_len:
+                print(f"段 {item['index']:02d} 已存在,跳过(删掉该文件可重跑)")
+                continue
+            print(f"段 {item['index']:02d} 口径不符(旧 seg_len {old.get('seg_len')} / 现 {seg_len:g}),重跑该段")
 
         max_frames = int(env("VM_MAX_FRAMES_PER_SEG", "120"))
         chosen = item["frames"]
@@ -148,19 +167,20 @@ def main():
                 open(os.path.join(out_dir, f"seg_{item['index']:02d}.raw.txt"), "w", encoding="utf-8").write(raw)
                 obj = parse_json(raw)
         except ValueError as err:
-            log["calls"].append(
-                {
-                    "segment": item["index"],
-                    "frames": len(chosen),
-                    "asr_lines": len(item["asr"]),
-                    "elapsed_s": round(time.time() - t0, 1),
-                    "error": f"输出无法解析成 JSON: {err}",
-                    "raw_chars": len(raw),
-                    **ep.last,
-                }
+            write_seg_log(
+                item["index"],
+                [
+                    {
+                        "segment": item["index"],
+                        "frames": len(chosen),
+                        "asr_lines": len(item["asr"]),
+                        "elapsed_s": round(time.time() - t0, 1),
+                        "error": f"输出无法解析成 JSON: {err}",
+                        "raw_chars": len(raw),
+                        **ep.last,
+                    }
+                ],
             )
-            log["prompt_tokens_total"] = sum(c.get("prompt_tokens") or 0 for c in log["calls"])
-            write_json(os.path.join(work, "vlm_log.json"), log)
             raise
 
         elapsed = time.time() - t0
@@ -171,22 +191,20 @@ def main():
         }
         obj["frames_used"] = len(chosen)
         obj["asr_lines"] = len(item["asr"])
+        obj["seg_len"] = seg_len
         write_json(path, obj)
-        log["calls"].append(
-            {
-                "segment": item["index"],
-                "frames": len(chosen),
-                "asr_lines": len(item["asr"]),
-                "elapsed_s": round(elapsed, 1),
-                **ep.last,
-            }
+        write_seg_log(
+            item["index"],
+            [
+                {
+                    "segment": item["index"],
+                    "frames": len(chosen),
+                    "asr_lines": len(item["asr"]),
+                    "elapsed_s": round(elapsed, 1),
+                    **ep.last,
+                }
+            ],
         )
-        log["endpoint"] = ep.base
-        log["model"] = ep.model
-        log["thinking_off"] = ep.off_thinking
-        # 累加器只统计本进程,重跑时会偏小,所以总量按调用记录逐条加
-        log["prompt_tokens_total"] = sum(c.get("prompt_tokens") or 0 for c in log["calls"])
-        write_json(os.path.join(work, "vlm_log.json"), log)
         print(
             f"段 {item['index']:02d} 完成: {obj.get('topic')}  要点 {len(obj.get('points') or [])} 条"
             f"  输入 {ep.last.get('prompt_tokens')} / 输出 {ep.last.get('completion_tokens')} token"

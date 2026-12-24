@@ -93,7 +93,7 @@ def main():
     existing = sorted(glob.glob(os.path.join(frames_dir, "f_*.jpg")))
     index_path = os.path.join(frames_dir, "frames.json")
     old = read_json(index_path, None)
-    reuse = bool(existing and old and old.get("step_sec") == step and old.get("scale") == scale)
+    reuse = bool(existing and old and old.get("step_sec") == step and old.get("scale_width") == scale)
 
     if reuse:
         print(f"复用已抽好的帧: {len(existing)} 张 ({step}s 间隔 / 宽 {scale})")

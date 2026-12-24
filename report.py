@@ -30,16 +30,55 @@ PROMPT_SUMMARY = """下面是同一个视频按时间分段的中文纪要,含�
 规则:不要引入素材之外的信息;术语表只收素材里确实出现、且值得解释的条目;看不清的不要猜。"""
 
 
-def digest_blocks(segs):
-    out = []
-    for item in segs:
-        rng = item.get("range") or {}
-        out.append(f"## 段 {rng.get('clock', '时间未知')}  主题: {item.get('topic')}")
-        for p in item.get("points") or []:
-            out.append(f"- {p.get('at') or clock(p.get('at_s', 0), short=True)}  {p.get('text')}")
-        for v in (item.get("visual") or [])[:12]:
-            out.append(f"- 画面 {v.get('at') or clock(v.get('at_s', 0), short=True)}  {v.get('text')}")
-    return "\n".join(out)
+def digest_blocks(segs, max_chars):
+    """各段要点+画面拼成总述素材;超过预算按段等比瘦身——
+    先砍每段 visual 条数,再保头砍 points 尾部(要点按时间排,头部信息密度高)。"""
+
+    def render(visual_cap, points_keep):
+        out = []
+        for item in segs:
+            rng = item.get("range") or {}
+            out.append(f"## 段 {rng.get('clock', '时间未知')}  主题: {item.get('topic')}")
+            pts = item.get("points") or []
+            if points_keep is not None:
+                pts = pts[: max(1, round(len(pts) * points_keep))]
+            for p in pts:
+                out.append(f"- {p.get('at') or clock(p.get('at_s', 0), short=True)}  {p.get('text')}")
+            for v in (item.get("visual") or [])[:visual_cap]:
+                out.append(f"- 画面 {v.get('at') or clock(v.get('at_s', 0), short=True)}  {v.get('text')}")
+        return "\n".join(out)
+
+    for cap in (12, 6, 4, 2, 1, 0):
+        text = render(cap, None)
+        if len(text) <= max_chars:
+            note = "\n\n(素材较长,每段画面条目已裁剪)" if cap < 12 else ""
+            return text + note
+    for keep in (0.75, 0.5, 0.25):
+        text = render(0, keep)
+        if len(text) <= max_chars:
+            return text + "\n\n(素材较长,每段只保留了前部要点)"
+    return render(0, 0.25)[:max_chars] + "\n\n(素材超出预算,已硬截断)"
+
+
+def merge_vlm_log(work):
+    """各段分片的调用记录合并成总账;老产物没有 vlm_log/ 目录就回退读共享的 vlm_log.json。"""
+    calls, endpoint, model = [], None, None
+    for path in sorted(glob.glob(os.path.join(work, "vlm_log", "seg_*.json"))):
+        data = read_json(path, {})
+        calls += data.get("calls") or []
+        endpoint = endpoint or data.get("endpoint")
+        model = model or data.get("model")
+    if not calls:
+        legacy = read_json(os.path.join(work, "vlm_log.json"), {})
+        calls = legacy.get("calls") or []
+        endpoint = legacy.get("endpoint")
+        model = legacy.get("model")
+    return {
+        "endpoint": endpoint,
+        "model": model,
+        "calls": len(calls),
+        "prompt_tokens_total": sum(c.get("prompt_tokens") or 0 for c in calls),
+    }
 
 
 def merge_glossary(segs, glossary):
@@ -68,7 +107,7 @@ def main():
     made, failed = ensure_thumbs(work, frames)
     if made or failed:
         print(f"缩略图: 新做 {made} 张, 失败 {failed} 张(已有的跳过)")
-    vlm_log = read_json(os.path.join(work, "vlm_log.json"), {})
+    vlog = merge_vlm_log(work)
     paths = sorted(glob.glob(os.path.join(work, "segments", "seg_*.json")))
     segs = []
     for path in paths:
@@ -77,11 +116,15 @@ def main():
         segs.append(seg)
     if not segs:
         raise SystemExit("还没有分段结果,先跑 vlm.py")
+    lens = {seg.get("seg_len") for seg in segs if seg.get("seg_len")}
+    if len(lens) > 1:
+        print(f"警告: 分段纪要混了 {len(lens)} 种 seg_len {sorted(lens)},建议清掉 segments/ 整条重跑 vlm")
 
     ep = Endpoint()
     t0 = time.time()
+    digest_budget = int(env("VM_REPORT_DIGEST_MAX_CHARS", "40000"))
     raw = ep.chat(
-        [{"type": "text", "text": PROMPT_SUMMARY + "\n\n===== 素材 =====\n" + digest_blocks(segs)}],
+        [{"type": "text", "text": PROMPT_SUMMARY + "\n\n===== 素材 =====\n" + digest_blocks(segs, digest_budget)}],
         max_tokens=int(env("VM_REPORT_MAX_TOKENS", "2200")),
         temperature=0.2,
     )
@@ -116,7 +159,7 @@ def main():
             "rtf": asr.get("realtime_factor"),
             "elapsed_s": asr.get("elapsed_s"),
         },
-        "vision": {"endpoint": vlm_log.get("endpoint"), "model": vlm_log.get("model"), "frames_step_s": frames.get("step_sec"), "scale_width": frames.get("scale_width"), "frames_total": frames.get("count"), "calls": len(vlm_log.get("calls") or []), "prompt_tokens_total": vlm_log.get("prompt_tokens_total")},
+        "vision": {**vlog, "frames_step_s": frames.get("step_sec"), "scale_width": frames.get("scale_width"), "frames_total": frames.get("count")},
         "overview": summary.get("overview"),
         "takeaways": summary.get("takeaways") or [],
         "chapters": chapters,

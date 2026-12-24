@@ -117,6 +117,7 @@ def main():
 
     model = model_path()
     beam = int(env("VM_ASR_BEAM", "2"))
+    # whisper-cli 原生认 "auto"(自动检测语言),直接透传
     language = env("VM_ASR_LANG", "zh")
 
     # whisper-cli 输出 JSON(-oj)到 stdout;同时写 txt(-otxt)供人工查阅
@@ -125,7 +126,7 @@ def main():
         cli,
         "-m", model,
         "-f", wav,
-        "-l", language if language != "auto" else "zh",
+        "-l", language,
         "-bs", str(beam),
         "-oj",
         "-of", out_prefix,
@@ -151,7 +152,6 @@ def main():
 
     transcription = data.get("transcription") or []
     segs = []
-    words = []
     for seg in transcription:
         offsets = seg.get("offsets") or {}
         t = float(offsets.get("from", 0)) / 1000.0
@@ -160,13 +160,6 @@ def main():
         if not text:
             continue
         segs.append({"start": round(t, 2), "end": round(t_end, 2), "text": text, "no_speech_prob": 0.0})
-        # whisper.cpp JSON 没有词级时间戳,用段均分近似
-        tok_list = text.split()
-        if tok_list and t_end > t:
-            step = (t_end - t) / len(tok_list)
-            for i, w in enumerate(tok_list):
-                ws = t + i * step
-                words.append({"start": round(ws, 2), "end": round(ws + step, 2), "word": w})
 
     # 音频时长:从最后一个 segment 的 end 估算,或用 ffprobe
     dur = float(meta.get("duration_s") or 0)
@@ -197,7 +190,6 @@ def main():
         "segments": segs,
     }
     write_json(os.path.join(work, "asr.json"), out)
-    write_json(os.path.join(work, "asr_words.json"), words)
 
     with open(os.path.join(work, "asr_transcript.txt"), "w", encoding="utf-8") as fh:
         fh.write(f"# {meta.get('title')}\n")
@@ -205,9 +197,9 @@ def main():
         for seg in segs:
             fh.write(f"[{clock(seg['start'], short=True)} -> {clock(seg['end'], short=True)}] {seg['text']}\n")
 
-    print(f"转写完成: {len(segs)} 段, {len(words)} 个词, 音频 {clock(dur, short=True)}, 用时 {elapsed:.0f}s (RTF {elapsed / dur if dur else 0:.2f})")
+    print(f"转写完成: {len(segs)} 段, 音频 {clock(dur, short=True)}, 用时 {elapsed:.0f}s (RTF {elapsed / dur if dur else 0:.2f})")
     print(f"模型: {model}")
-    print(f"产物: asr.json / asr_words.json / asr_transcript.txt")
+    print(f"产物: asr.json / asr_transcript.txt")
 
 
 if __name__ == "__main__":

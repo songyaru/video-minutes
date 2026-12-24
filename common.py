@@ -52,16 +52,18 @@ def _col_width(ch):
 
 def short_dir_name(title, channel="", limit=48):
     """标题 → 精简目录名:去频道后缀、净化文件系统麻烦字符、按显示宽度截断。"""
-    safe = re.sub(r'[\x00-\x1f\x7f/\\:*?"<>|]', " ", title or "")
-    safe = re.sub(r"\s+", " ", safe).strip()
-    # "标题 - 频道名…"式的尾部后缀:最后一段分隔符后以频道名开头就整段去掉
+    raw = re.sub(r"\s+", " ", str(title or "")).strip()
+    # "标题 - 频道名…"式的尾部后缀:最后一段分隔符后以频道名开头就整段去掉。
+    # 必须在净化之前做——净化会把 "|" 换成空格," | " 分支就永远匹配不上了
     ch = re.sub(r"\s+", " ", str(channel or "")).strip().lower()
     if ch:
         for sep in (" - ", " | ", " – ", " — "):
-            pos = safe.lower().rfind(sep)
-            if pos > 0 and safe[pos + len(sep) :].lower().startswith(ch):
-                safe = safe[:pos].rstrip(" -|–—")
+            pos = raw.lower().rfind(sep)
+            if pos > 0 and raw[pos + len(sep) :].lower().startswith(ch):
+                raw = raw[:pos].rstrip(" -|–—")
                 break
+    safe = re.sub(r'[\x00-\x1f\x7f/\\:*?"<>|]', " ", raw)
+    safe = re.sub(r"\s+", " ", safe).strip()
     safe = safe.strip(" .")
     if not safe:
         return ""
@@ -114,9 +116,12 @@ def work_dir_name(root, meta, url):
     return os.path.join(root, safe)
 
 
-def sh(args, cwd=None, quiet=False, stdin=None):
+def sh(args, cwd=None, quiet=False, stdin=None, timeout=None):
     cmd = [str(a) for a in args]
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, input=stdin)
+    try:
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, input=stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"命令执行超时({timeout}s): {' '.join(cmd)}")
     if proc.returncode != 0 and not quiet:
         err = proc.stderr.decode("utf-8", errors="replace")
         raise SystemExit(f"命令执行失败: {' '.join(cmd)}\n{err[-1500:]}")
@@ -142,9 +147,13 @@ def read_json(path, default=None):
 
 
 def write_json(path, obj):
+    # tmp+replace 原子写:崩在写一半只留 .tmp,正式文件永远是完整的
+    # ("文件存在=内容完整",续跑与进度探测都靠这条铁律)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
+    tmp = os.path.abspath(path) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(obj, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
 
 
 def data_uri(path):
@@ -280,5 +289,6 @@ class Endpoint:
                     except Exception:
                         detail = ""
                 print(f"  ! 端点第 {attempt + 1} 次失败: {type(err).__name__} {err} {detail}", flush=True)
-                time.sleep(6 * (attempt + 1))
+                if attempt + 1 < retries:
+                    time.sleep(6 * (attempt + 1))
         raise SystemExit(f"端点调用最终失败: {last}")

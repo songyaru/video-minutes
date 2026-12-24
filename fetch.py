@@ -4,22 +4,31 @@ import os
 import re
 import sys
 
-from common import HERE, env, load_env, sh, work_dir_name, write_json
+from common import HERE, env, load_env, read_json, sh, work_dir_name, write_json
 
 
 def main():
     load_env()
-    if len(sys.argv) < 2:
-        raise SystemExit("用法: fetch.py <视频地址> [工作目录根]")
-    url = sys.argv[1]
-    root = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "out")
+    args = sys.argv[1:]
+    meta_file = None
+    if "--meta" in args:
+        i = args.index("--meta")
+        meta_file = args[i + 1]
+        args = args[:i] + args[i + 2 :]
+    if not args:
+        raise SystemExit("用法: fetch.py <视频地址> [工作目录根] [--meta yt-dlp元数据文件]")
+    url = args[0]
+    root = args[1] if len(args) > 1 else os.path.join(HERE, "out")
     height = env("VM_MAX_HEIGHT", "480")
 
     pre = ["yt-dlp", "--no-playlist"]
     if env("VM_COOKIES"):
         pre += ["--cookies", env("VM_COOKIES")]
 
-    meta = json.loads(sh(pre + ["-j", url]).stdout.decode())
+    if meta_file and os.path.isfile(meta_file):
+        meta = read_json(meta_file, {})
+    else:
+        meta = json.loads(sh(pre + ["-j", url], timeout=60).stdout.decode())
     vid = str(meta.get("id") or "video")
     work = work_dir_name(root, meta, url)
     os.makedirs(work, exist_ok=True)

@@ -32,49 +32,90 @@ def step(name, args, label=""):
     return ok
 
 
-def work_dir(url, root):
-    meta = json.loads(sh(["yt-dlp", "-j", "--no-playlist", url]).stdout.decode())
+def work_dir(url, root, meta_file=None):
+    """工作目录定位。meta_file 是上游(如 server)已经抓好的 yt-dlp 元数据,
+    有就直接用——同一条视频不再抓第二遍元数据。"""
+    if meta_file and os.path.isfile(meta_file):
+        meta = read_json(meta_file, {}) or {}
+    else:
+        pre = ["yt-dlp", "--no-playlist"]
+        if env("VM_COOKIES"):
+            pre += ["--cookies", env("VM_COOKIES")]
+        meta = json.loads(sh(pre + ["-j", url], timeout=60).stdout.decode())
     return work_dir_name(root, meta, url), meta
 
 
-def job(url, vis_pool, asr_pool, disk_floor_gb, keep_media, out_root):
+def prune_stale_segs(work, count):
+    """段长改小后段数会缩水;尾部的旧 seg 文件与调用日志不清掉,
+    report 会把新旧口径混收、token 总账也会虚高。"""
+    seg_dir = os.path.join(work, "segments")
+    if os.path.isdir(seg_dir):
+        for name in os.listdir(seg_dir):
+            m = re.fullmatch(r"seg_(\d+)\.(?:json|raw\.txt)", name)
+            if m and int(m.group(1)) > count:
+                os.remove(os.path.join(seg_dir, name))
+    log_dir = os.path.join(work, "vlm_log")
+    if os.path.isdir(log_dir):
+        for name in os.listdir(log_dir):
+            m = re.fullmatch(r"seg_(\d+)\.json", name)
+            if m and int(m.group(1)) > count:
+                os.remove(os.path.join(log_dir, name))
+
+
+def job(url, vis_pool, asr_pool, disk_floor_gb, keep_media, out_root, meta_file=None):
     res = {"url": url, "stages": {}}
     try:
-        work, meta = work_dir(url, out_root)
+        work, meta = work_dir(url, out_root, meta_file)
     except SystemExit as err:
         res["error"] = f"取元数据失败: {err}"
         return res
     os.makedirs(work, exist_ok=True)
     rec = res["stages"].__setitem__
+    skip = set((env("VM_SKIP") or "").split())
 
-    free_gb = shutil.disk_usage(HERE).free / 1e9
+    def have(*rel):
+        return os.path.isfile(os.path.join(work, *rel))
+
+    # 水位量产物盘:仓库和工作目录可能不在同一个卷上
+    free_gb = shutil.disk_usage(out_root).free / 1e9
     if free_gb < disk_floor_gb:
         res["error"] = f"磁盘只剩 {free_gb:.1f}G,低于水位 {disk_floor_gb}G,跳过"
         return res
 
-    rec("fetch", step("fetch.py", [url, out_root], label="fetch") if not os.path.isfile(os.path.join(work, "video.json")) else True)
+    fetch_args = [url, out_root] + (["--meta", meta_file] if meta_file else [])
+    rec("fetch", True if "fetch" in skip or have("video.json") else step("fetch.py", fetch_args, label="fetch"))
     if not res["stages"]["fetch"]:
         res["error"] = "fetch 失败"
         return res
 
-    rec("frames", step("frames.py", [work], label="frames") if not os.path.isfile(os.path.join(work, "frames", "frames.json")) else True)
+    # frames.json 在但口径(抽帧间隔/帧宽)变了要重抽,否则 vlm 拿旧帧配新参数
+    frames_ok = have("frames", "frames.json")
+    if frames_ok:
+        fj = read_json(os.path.join(work, "frames", "frames.json"), {})
+        if fj.get("step_sec") != num("VM_FRAME_STEP", 3.0) or str(fj.get("scale_width")) != env("VM_FRAME_SCALE", "768"):
+            frames_ok = False
+    rec("frames", True if "frames" in skip or frames_ok else step("frames.py", [work], label="frames"))
     if not res["stages"]["frames"]:
         res["error"] = "frames 失败"
         return res
 
-    rec("asr", asr_pool.submit(step, "asr.py", [work], label="asr").result() if not os.path.isfile(os.path.join(work, "asr.json")) else True)
+    rec("asr", True if "asr" in skip or have("asr.json") else asr_pool.submit(step, "asr.py", [work], label="asr").result())
     if not res["stages"]["asr"]:
         res["error"] = "asr 失败"
         return res
 
     frames = read_json(os.path.join(work, "frames", "frames.json"), {})
-    dur = float(meta.get("duration_s") or (frames.get("frames") or [{}])[-1].get("t_s") or 0.0)
+    dur = float(meta.get("duration") or (frames.get("frames") or [{}])[-1].get("t_s") or 0.0)
     seg_len = num("VM_SEGMENT_SEC", 240.0)
     count = max(1, math.ceil(dur / seg_len))
+    prune_stale_segs(work, count)
     segs = []
     for i in range(1, count + 1):
         path = os.path.join(work, "segments", f"seg_{i:02d}.json")
-        if os.path.isfile(path):
+        if os.path.isfile(path) and read_json(path, {}).get("seg_len") == seg_len:
+            segs.append(True)
+            continue
+        if "vlm" in skip:
             segs.append(True)
             continue
         segs.append(vis_pool.submit(step, "vlm.py", [work, "--only", i], label=f"vlm seg{i:02d}").result())
@@ -83,7 +124,7 @@ def job(url, vis_pool, asr_pool, disk_floor_gb, keep_media, out_root):
         res["error"] = "有段视觉纪要失败"
         return res
 
-    rec("report", step("report.py", [work], label="report") if not os.path.isfile(os.path.join(work, "minutes.md")) else True)
+    rec("report", True if "report" in skip or have("minutes.md") else step("report.py", [work], label="report"))
     if res["stages"]["report"] and not keep_media:
         for name in ("video.mp4", "audio_16k.wav"):
             p = os.path.join(work, name)
@@ -95,9 +136,15 @@ def job(url, vis_pool, asr_pool, disk_floor_gb, keep_media, out_root):
 
 def main():
     load_env()
-    urls = [a for a in sys.argv[1:] if not a.startswith("--")]
+    argv = sys.argv[1:]
+    meta_file = None
+    if "--meta" in argv:
+        i = argv.index("--meta")
+        meta_file = argv[i + 1]
+        argv = argv[:i] + argv[i + 2 :]
+    urls = [a for a in argv if not a.startswith("--")]
     if not urls:
-        raise SystemExit("用法: batch.py <视频地址>...")
+        raise SystemExit("用法: batch.py <视频地址>... [--meta yt-dlp元数据文件]")
     vis_gate = int(env("VM_VISION_GATE", "4"))
     asr_gate = int(env("VM_ASR_GATE", "2"))
     disk_floor_gb = num("VM_DISK_FLOOR_GB", 5.0)
@@ -110,7 +157,7 @@ def main():
     t0 = time.time()
     print(f"批量 {len(urls)} 条  视觉闸 {vis_gate} 路  ASR 闸 {asr_gate} 路  磁盘水位 {disk_floor_gb}G", flush=True)
     with ThreadPoolExecutor(max_workers=min(len(urls), 4)) as ex:
-        for res in ex.map(lambda u: job(u, vis_pool, asr_pool, disk_floor_gb, keep_media, out_root), urls):
+        for res in ex.map(lambda u: job(u, vis_pool, asr_pool, disk_floor_gb, keep_media, out_root, meta_file), urls):
             bad = [k for k, v in res["stages"].items() if v is not True]
             flag = "OK " if not res.get("error") and not bad else "ERR"
             print(f"  [{flag}] {res['url']}  阶段:{res['stages']}" + (f"  错误:{res['error']}" if res.get("error") else ""), flush=True)
