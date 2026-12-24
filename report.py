@@ -4,7 +4,7 @@ import os
 import sys
 import time
 
-from common import Endpoint, clock, env, load_env, read_json, sh, write_json
+from common import Endpoint, clean_url, clock, env, load_env, read_json, sh, write_json
 
 
 def ensure_thumbs(work, frames, width=640):
@@ -264,18 +264,6 @@ try{if(localStorage.getItem('vm-player-closed')==='1')show(false);}catch(e){}
 </script>"""
 
 
-def _clean_url(url):
-    """去掉分享链接里的 trackid/spm/vd_source 等跟踪参数,只留干净的视频地址。"""
-    s = str(url or "").strip()
-    if not s:
-        return ""
-    from urllib.parse import urlparse, urlunparse
-
-    p = urlparse(s)
-    q = [(k, v) for k, v in (tuple(x.split("=", 1)) for x in p.query.split("&") if x) if k.lower() not in ("trackid", "spm_id_from", "vd_source")]
-    return urlunparse((p.scheme, p.netloc, p.path, p.params, "&".join(f"{k}={v}" for k, v in q), ""))
-
-
 def write_html(path, payload, asr, meta, frames, name):
     """自包含 HTML 阅读版:悬停气泡字体可控(md 的 title 气泡字体由渲染器决定,改不了)。"""
     import html as _h
@@ -323,7 +311,7 @@ def write_html(path, payload, asr, meta, frames, name):
             '<button id="pfloat" title="打开播放器" hidden>▶</button>'
         )
     out.append(f"<h1>{esc(payload['title'] or '未命名')}</h1>")
-    src = _clean_url(payload.get("url"))
+    src = clean_url(payload.get("url"))
     meta_line = (f'<a href="{esc(src)}" target="_blank" rel="noopener">{esc(src)}</a>' if src else "")
     out.append(
         f"<p class=\"meta\">{meta_line} · "

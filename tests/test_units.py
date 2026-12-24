@@ -5,8 +5,8 @@ import os
 import pytest
 
 from asr import drop_invalid_utf8
-from common import clock, parse_json, short_dir_name, sh, work_dir_name, write_json
-from report import _at_sec, _clean_url, digest_blocks, frame_sentences, merge_glossary, read_json_from_text, seg_flow
+from common import clean_url, clock, parse_json, short_dir_name, sh, work_dir_name, write_json
+from report import _at_sec, digest_blocks, frame_sentences, merge_glossary, read_json_from_text, seg_flow
 
 
 # ---------- short_dir_name ----------
@@ -140,8 +140,14 @@ def test_at_sec_precedence_and_parse():
 
 
 def test_clean_url_strips_trackers():
-    got = _clean_url("https://b.com/v?trackid=x&spm_id_from=a.b&v=1")
+    got = clean_url("https://b.com/v?trackid=x&spm_id_from=a.b&v=1")
     assert "trackid" not in got and "spm" not in got and "v=1" in got
+
+
+def test_clean_url_merges_entry_variants():
+    a = clean_url("https://b.com/video/BV1/?spm_id_from=333.788&trackid=x&vd_source=y")
+    b = clean_url("https://b.com/video/BV1")
+    assert a == b
 
 
 def test_seg_flow_order_and_upper():

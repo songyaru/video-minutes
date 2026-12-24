@@ -139,6 +139,20 @@ def clock(sec, short=False):
     return f"{h}:{m:02d}:{s:05.2f}" if h else f"{m:02d}:{s:05.2f}"
 
 
+def clean_url(url):
+    """分享/推荐链接去跟踪参数(trackid/spm/vd_source)与尾斜杠:
+    同一视频的不同入口归一化成同一个地址,POST 算 job id 时据此合并重复提交。"""
+    s = str(url or "").strip()
+    if not s:
+        return ""
+    from urllib.parse import urlparse, urlunparse
+
+    p = urlparse(s)
+    q = [(k, v) for k, v in (tuple(x.split("=", 1)) for x in p.query.split("&") if x) if k.lower() not in ("trackid", "spm_id_from", "vd_source")]
+    path = p.path.rstrip("/") or p.path
+    return urlunparse((p.scheme, p.netloc, path, p.params, "&".join(f"{k}={v}" for k, v in q), ""))
+
+
 def read_json(path, default=None):
     if not os.path.isfile(path):
         return default

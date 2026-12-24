@@ -191,3 +191,31 @@ def test_retry_running_rejected(srv):
     add_job("ret2", status="running")
     code, _ = req(base, "/jobs/ret2/retry", "POST")
     assert code == 400
+
+
+# ---------- 同视频重复提交 ----------
+
+def test_clean_url_merges_id_variants(srv):
+    base = srv["base"]
+    code, d1 = req(base, "/jobs", "POST", {"url": "https://www.bilibili.com/video/BV1/?"})
+    assert code == 200
+    code, d2 = req(base, "/jobs", "POST", {"url": "https://www.bilibili.com/video/BV1?spm_id_from=333.788&trackid=x&vd_source=y"})
+    assert d1["id"] == d2["id"]
+    assert len(server.store.jobs) == 1
+
+
+def test_supersede_dupes(srv):
+    proc = spawn([sys.executable, srv["fake"]], start_new_session=True)
+    try:
+        add_job("old1", status="running", pid=proc.pid, video_id="BVdup", created_at=100.0)
+        server.procs["old1"] = proc
+        add_job("new1", status="running", video_id="BVdup", created_at=200.0)
+        add_job("keep1", status="done", video_id="BVdup", created_at=50.0)
+        server.supersede_dupes("new1", "BVdup", 200.0)
+        old = server.store.get("old1")
+        assert old["status"] == "canceled" and "顶替" in old["message"]
+        assert wait_dead(proc)
+        assert server.store.get("keep1")["status"] == "done"  # 已完成的不动
+        assert server.store.get("new1")["status"] == "running"  # 顶替者自己不动
+    finally:
+        proc.kill()

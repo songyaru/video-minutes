@@ -18,7 +18,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from common import HERE, env, load_env, read_json, sh, write_json
+from common import HERE, clean_url, env, load_env, read_json, sh, write_json
 
 STATE_FILE = os.path.join(HERE, ".server-state.json")
 LOG_DIR = os.path.join(HERE, ".job-logs")
@@ -375,6 +375,24 @@ def list_minutes(limit=60):
     return rows[:limit]
 
 
+def supersede_dupes(job_id, vid, created_at):
+    """同视频 URL 变体重复提交的对账:归一化拦不住的变体(p=、短链、m 站)
+    在这里兜底——还有 queued/running 的同 video_id 记录且 created_at 更早,
+    就是被后到的顶替对象,杀进程标 canceled。判定方向固定"老的让新的",
+    两条 worker 同时过检查也不会互杀(只杀比自己早的)。"""
+    if not vid:
+        return
+    for other in list(store.jobs):
+        if (
+            other["id"] != job_id
+            and other.get("video_id") == vid
+            and other.get("status") in ("queued", "running")
+            and other.get("created_at", 0) < created_at
+        ):
+            kill_job(other["id"])
+            store.update(other["id"], status="canceled", message="同视频重复提交,已被后一次顶替", finished_at=time.time())
+
+
 def fetch_meta(url):
     """yt-dlp 元数据抓取:cookie 与超时口径和 fetch.py/batch.py 对齐。"""
     pre = ["yt-dlp", "-j", "--no-playlist"]
@@ -396,6 +414,7 @@ def worker(job):
         store.update(job_id, status="error", message=f"取元数据失败: {err}")
         return
     vid = str(meta.get("id") or "")
+    supersede_dupes(job_id, vid, job["created_at"])
     # 目录中途被改也不影响本任务的进度探测与终稿定位
     root = work_root()
     store.update(
@@ -656,7 +675,8 @@ class Handler(BaseHTTPRequestHandler):
         url = (body.get("url") or "").strip()
         if not url.startswith(("http://", "https://")):
             return self._json({"error": "需要一个 http/https 视频地址"}, 400)
-        job_id = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+        # id 按归一化 URL 算:跟踪参数/尾斜杠变体合并成同一条任务
+        job_id = hashlib.sha256((clean_url(url) or url).encode("utf-8")).hexdigest()[:16]
         existing = store.get(job_id)
         if existing and existing["status"] in ("queued", "running"):
             return self._json({"id": job_id, "job": existing, "duplicate": True})
