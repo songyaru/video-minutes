@@ -97,7 +97,20 @@ async function loadConfig() {
 
 function render(jobs) {
   const box = $("jobs");
-  if (!jobs) jobs = minutesList;
+  let items;
+  if (jobs) {
+    items = jobs; // 离线缓存路径:直接列任务
+  } else {
+    // 在线:目录纪要为主数据;minutes.html 要等 report 跑完才出现,
+    // 在飞/失败/已取消的任务没有目录可挂,单列在最上面,否则提交后直到跑完都看不见
+    const names = new Set(minutesList.map((m) => m.name));
+    const orphans = jobsList.filter((j) => {
+      const n = (j.minutes || {}).name;
+      return !n || !names.has(n);
+    });
+    items = orphans.concat(minutesList);
+  }
+  jobs = items;
   if (!jobs.length) {
     cardCache.clear();
     if (!box.querySelector(".empty")) {
