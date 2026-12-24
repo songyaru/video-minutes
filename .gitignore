@@ -9,3 +9,6 @@ pipeline.env
 .server-state.json
 # server 递给 batch 复用的 yt-dlp 元数据
 .job-meta/
+# 任务日志落盘与服务自身日志
+.job-logs/
+server.log
