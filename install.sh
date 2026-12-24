@@ -87,7 +87,7 @@ echo "  ${PYBIN:-由 uv 解析 3.12} 可用$(command -v uv >/dev/null && echo ',
 
 # ---------- 3. venv + Python 包(幂等) ----------
 step "创建虚拟环境并安装依赖"
-if [[ -x .venv/bin/python ]] && .venv/bin/python -c "import av, requests" 2>/dev/null; then
+if [[ -x .venv/bin/python ]] && .venv/bin/python -c "import numpy" 2>/dev/null; then
   echo "  .venv 已装好依赖,跳过(要重装: rm -rf .venv 后重跑)"
 elif command -v uv >/dev/null; then
   # 上次装一半失败会留下空 .venv:存在就复用,别重建
@@ -123,7 +123,7 @@ fi
 
 # ---------- 5. 冒烟测试 ----------
 step "冒烟测试"
-.venv/bin/python -c "import av, requests; print('  Python 包导入 OK')"
+.venv/bin/python -c "import numpy; print('  Python 包导入 OK')"
 command -v whisper-cli >/dev/null && echo "  whisper-cli 就绪" || echo "  警告: whisper-cli 未找到,ASR 阶段会失败"
 ep=$(grep -E '^VM_ENDPOINT=' pipeline.env | cut -d= -f2-)
 if [[ -n "$ep" ]] && command -v curl >/dev/null; then

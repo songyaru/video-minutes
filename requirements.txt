@@ -1,4 +1,5 @@
-# ASR 已改用 whisper-cli(系统级二进制,不进 Python 依赖)
-# PyAV 仍保留:frames.py 抽帧用
-av==14.2.0
-requests
+# 运行时依赖:抽帧与去重用的 numpy 数组运算
+# (ffmpeg / yt-dlp / whisper-cli 都是系统级二进制,走 install 脚本或 brew,不进这里)
+numpy
+# 开发依赖:跑 tests/ 回归测试用;只装运行环境可以跳过
+pytest

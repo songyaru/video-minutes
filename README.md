@@ -33,7 +33,7 @@
 - [ffmpeg](https://ffmpeg.org/):抽帧、缩略图、抽音轨用。
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp):开源工具，从源站把视频下载下来的工具,流水线靠命令行调用它。
 - [whisper-cli](https://github.com/ggml-org/whisper.cpp):本地语音转写,GPU 加速(Metal/CUDA/Vulkan)。macOS: `brew install whisper-cpp`;Linux/Windows 见项目说明。
-- Python 包:`requirements.txt`(av<15、requests)
+- Python 包:`requirements.txt`(运行时只要 numpy;pytest 是跑 `tests/` 的开发依赖)
 - 一个 OpenAI 兼容的多模态推理模型，要求支持图像输入
 
 ## 安装
@@ -72,29 +72,40 @@ curl -L -o ~/models/whisper.cpp/ggml-small.bin "https://hf-mirror.com/ggerganov/
 | `VM_FRAME_STEP` / `VM_FRAME_SCALE` | 抽帧间隔(秒)与送模型的帧宽 |
 | `VM_SEGMENT_SEC` | 每次视觉请求覆盖的秒数 |
 | `VM_ASR_MODEL` / `VM_ASR_BEAM` | 转写模型与 beam(1 快、5 稳、2 折中);`VM_ASR_MODEL_PATH` 可指定 GGML 模型路径 |
-| `VM_VISION_GATE` / `VM_ASR_GATE` | 端点段级并发 / 本地 CPU 并发 |
+| `VM_ASR_LANG` | 转写语言:`zh` 固定 / `auto` 自动检测 |
+| `VM_REPORT_DIGEST_MAX_CHARS` | 总述素材字符预算,超了按段瘦身(先砍画面条目再砍要点尾部) |
+| `VM_VISION_GATE` / `VM_ASR_GATE` | 端点段级并发 / 本地 CPU 并发(单个 batch 进程内的闸) |
 | `VM_WORK_ROOT` | 产物根目录 |
 | `VM_DEDUP*` | 页面去重开关与阈值 |
 
 ## 使用
 
 ```bash
-# 单条
+# 单条(薄壳:便利参数转环境变量,实际编排由 batch.py 执行)
 .venv/bin/python run.py "https://www.bilibili.com/video/BVxxxx"
 
 # 批量(带闸、失败隔离、断点续跑)
 .venv/bin/python batch.py "<url1>" "<url2>" ...
 ```
 
-产物布局(`VM_WORK_ROOT`,默认 `~/video-minutes`):
+run.py 的便利参数:`--seg/--step/--asr-model/--asr-beam/--max-height` 覆盖对应配置;`--only N --work <目录>` 只重跑某一段视觉纪要;`--skip fetch frames asr vlm report` 跳过步骤。
+
+**断点续跑与重试**:batch.py 每一步都按"文件在且口径对"检查——`video.json`、`frames.json`、`asr.json`、`seg_NN.json`、`minutes.md` 已存在且段长/抽帧参数一致就跳过,只补缺的部分。换了 `VM_SEGMENT_SEC` 或 `VM_FRAME_STEP`,口径不符的段与帧自动重跑,段数缩水时尾部旧段文件清掉。换 ASR beam 要手动删 `asr.json` 整条重跑(段边界随 beam 漂移)。服务与插件里的「重试」同语义:不删产物,续跑补缺;补不回来就删掉该任务(进回收站)重新生成。
+
+产物布局(`VM_WORK_ROOT`,默认 `~/video-minutes`),终稿与中间文件同在一个视频目录:
 
 ```
 ~/video-minutes/
-├── <视频名>.md        # 终稿(图片链接已重写,顶层直接可渲染)
-├── <视频名>.html      # 自包含阅读版(右侧悬停气泡,字体与正文一致)
-└── <视频名>/          # 中间文件
-    ├── video.json / asr.json / frames/ / segments/ / minutes.json ...
+└── <视频名>/
+    ├── video.json / video.mp4 / audio_16k.wav
+    ├── frames/                  # 原图与 frames.json;thumb/ 下是 640px 缩略图
+    ├── asr.json / asr_transcript.txt
+    ├── segments/                # 每段视觉纪要 seg_NN.json(.raw.txt 是模型原话)
+    ├── vlm_log/                 # 每段的端点调用记录(token 总账)
+    └── minutes.md / minutes.html / minutes.json   # 终稿
 ```
+
+HTML 与 Markdown 按相对路径引用目录内的帧和视频,整个文件夹拷走或打开都能直接看。
 
 ## 浏览器插件(可选)
 
@@ -104,7 +115,7 @@ curl -L -o ~/models/whisper.cpp/ggml-small.bin "https://hf-mirror.com/ggerganov/
 .venv/bin/python3 server.py  # 用安装时建好的 venv,默认 http://127.0.0.1:8790
 ```
 
-服务没起时插件弹窗会直接显示这条启动命令并提供一键复制,起好后提示自动收起。
+服务没起时插件弹窗会直接显示这条启动命令,起好后提示自动收起。
 
 装扩展:Chrome 打开 `chrome://extensions` → 右上角打开「开发者模式」→「加载已解压的扩展程序」→ 选本仓库的 `extension/` 目录。
 
@@ -112,12 +123,23 @@ curl -L -o ~/models/whisper.cpp/ggml-small.bin "https://hf-mirror.com/ggerganov/
 
 - 打开视频页点扩展图标,地址默认取当前标签页,也可直接粘贴别的地址,点「生成纪要」。
 - 任意链接上右键「加入视频纪要队列」,不用切走当前页。
-- 弹窗里能看到每条任务的五段进度(取片 / 抽帧 / 转写 / 视觉 / 汇总)、用时与日志尾巴,完成后可直接「打开纪要」或「复制 Markdown」。
+- 任务区以目录里的纪要为主数据:已完成的按目录列卡,提交过的任务附五段进度(取片 / 抽帧 / 转写 / 视觉 / 汇总)、用时与日志尾巴。
+- 在跑的任务点「取消」:停进程、标为已取消,记录与产物目录都留着,之后可「重试」(续跑补缺)也可「删除」。
+- 已完成/已取消的任务与纪要点「删除」:目录移进回收站(`.trash`),可还原也可彻底删除。
 - 生成完了 Chrome 会弹通知,点一下在新标签页打开纪要 HTML。
 - 折叠的「切换模型(可选)」一节可以临时把看画面的模型换掉(接口地址 / 模型 ID / 密钥三个字段,留空即沿用本机默认,带一个从该地址拉模型列表的按钮),只影响之后提交的任务,不改 `pipeline.env`。
-- 任务区头部的「设置目录」按钮点一下弹系统文件夹选择框(macOS/Windows/Linux 各用原生对话框),选完即生效,只影响之后提交的任务;旧目录里的纪要链接继续可用(服务端会回退查找)。
 
-安全边界:服务只监听 `127.0.0.1`,读写范围限制在产物目录内(路径穿越已挡);它能在你机器上起流水线进程,所以别把端口转发到公网。
+安全边界:服务默认监听 `127.0.0.1:8790`;部署在局域网另一台机器上(比如专门的计算节点)时用 `VM_SERVER_HOST=0.0.0.0` 让别的机器的插件来连——服务本身没有鉴权,读写范围限制在产物目录内(路径穿越已挡),它还能在那台机器上起流水线进程,所以**别把端口转发到公网**。
+
+## 自检
+
+```bash
+# 回归测试:合成视频 + mock 端点,不需要真模型,几十秒跑完
+.venv/bin/python -m pytest tests/ -q
+
+# 全链路:真视频、真模型、真下载,改完流水线后的最终验收
+.venv/bin/python run.py "<测试视频地址>"
+```
 
 ## 站点说明
 

@@ -84,7 +84,7 @@ Write-Host "`n== 创建虚拟环境并安装依赖 =="
 $pyVenv = Join-Path ".venv" "Scripts\python.exe"
 $haveVenv = $false
 if (Test-Path $pyVenv) {
-  & $pyVenv -c "import av, requests" *> $null
+  & $pyVenv -c "import numpy" *> $null
   $haveVenv = ($LASTEXITCODE -eq 0)
 }
 if ($haveVenv) {
@@ -115,7 +115,7 @@ if (Test-Path "pipeline.env") {
 
 # ---------- 5. 冒烟测试 ----------
 Write-Host "`n== 冒烟测试 =="
-& $pyVenv -c "import av, requests; print('  Python 包导入 OK')"
+& $pyVenv -c "import numpy; print('  Python 包导入 OK')"
 if (Get-Command whisper-cli -ErrorAction SilentlyContinue) { Write-Host "  whisper-cli 就绪" } else { Write-Host "  警告: whisper-cli 未找到,ASR 阶段会失败" -ForegroundColor Yellow }
 $epLine = Select-String -Path "pipeline.env" -Pattern '^VM_ENDPOINT=' | Select-Object -First 1
 if ($epLine) {
