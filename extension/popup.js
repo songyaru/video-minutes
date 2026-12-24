@@ -4,8 +4,26 @@ const STAGE_LABELS = { fetch: "取片", frames: "抽帧", asr: "转写", vlm: "�
 const $ = (id) => document.getElementById(id);
 let timer = null;
 let BASE = "http://127.0.0.1:8790";
-// 任务列表每 3 秒整份重绘,展开的日志要靠它活过下一次重绘
 const openLogs = new Set();
+// 就地更新:key -> {node, snap}。卡片按 id/纪要名 + 数据快照缓存,
+// 快照变了才重建那一张,3 秒轮询不再整面拆建(一闪一闪的根源)
+const cardCache = new Map();
+// 展开的日志 <pre>:refreshLogs 每轮单独喂全量日志,不跟着卡片重建
+const logPres = new Map();
+
+function stripLog(o) {
+  if (o.log_tail === undefined) return o;
+  const { log_tail, ...rest } = o;
+  return rest;
+}
+
+// 快照要覆盖卡片的全部输入:纪要条目本身 + 匹配到的任务记录。
+// 只算纪要的话,任务记录出现/变化(纪要卡变任务卡、进度推进)不会触发重建
+function snap(item) {
+  if (item.id) return JSON.stringify(stripLog(item));
+  const job = findJob(item.name);
+  return JSON.stringify({ m: item, j: job ? stripLog(job) : null });
+}
 // 任务区主数据:目录里实际存在的纪要(/minutes);任务记录(/jobs)只用来补进度与操作
 let minutesList = [];
 let jobsList = [];
@@ -55,6 +73,7 @@ async function refresh() {
     showSrvHint(true);
     await chrome.storage.local.set({ vm_jobs: jobsList });
     render();
+    await refreshLogs();
     await loadConfig();
   } catch (err) {
     $("dot").className = "dot off";
@@ -80,11 +99,34 @@ function render(jobs) {
   const box = $("jobs");
   if (!jobs) jobs = minutesList;
   if (!jobs.length) {
-    box.innerHTML = '<div class="empty">还没有纪要。打开一个视频页,点上面的「生成纪要」</div>';
+    cardCache.clear();
+    if (!box.querySelector(".empty")) {
+      box.textContent = "";
+      box.innerHTML = '<div class="empty">还没有纪要。打开一个视频页,点上面的「生成纪要」</div>';
+    }
     return;
   }
-  box.textContent = "";
-  for (const item of jobs) box.appendChild(itemCard(item));
+  const seen = new Set();
+  for (const item of jobs) {
+    const key = item.id || "m:" + item.name;
+    const s = snap(item);
+    seen.add(key);
+    const entry = cardCache.get(key);
+    if (entry && entry.snap === s) {
+      // 数据没变:已有节点挪回原位即可,不重建
+      box.appendChild(entry.node);
+    } else {
+      const node = itemCard(item);
+      box.appendChild(node);
+      cardCache.set(key, { node, snap: s });
+    }
+  }
+  for (const key of [...cardCache.keys()]) {
+    if (!seen.has(key)) {
+      cardCache.get(key).node.remove();
+      cardCache.delete(key);
+    }
+  }
   if (viewTrash) loadTrash();
 }
 
@@ -162,10 +204,11 @@ function jobCard(job) {
   if (job.status === "error" || job.status === "canceled") actions.appendChild(button("重试", () => retryJob(job)));
   actions.appendChild(button(active ? "取消" : "删除", () => (active ? cancelJob(job) : removeJob(job))));
   card.appendChild(actions);
-  if (openLogs.has(job.id) && job.log_tail) {
+  if (openLogs.has(job.id)) {
     const pre = document.createElement("pre");
-    pre.textContent = job.log_tail;
+    pre.textContent = job.log_tail || "";
     card.appendChild(pre);
+    logPres.set(job.id, pre);
   }
   return card;
 }
@@ -201,23 +244,49 @@ function link(text, href) {
   return a;
 }
 
-async function toggleLog(card, job) {
+function toggleLog(card, job) {
   if (openLogs.has(job.id)) {
     openLogs.delete(job.id);
-    const pre = card.querySelector("pre");
+    const pre = logPres.get(job.id);
     if (pre) pre.remove();
+    logPres.delete(job.id);
     return;
   }
   openLogs.add(job.id);
   const pre = document.createElement("pre");
   pre.textContent = job.log_tail || "加载中…";
   card.appendChild(pre);
-  try {
-    const base = await getBase();
-    const res = await fetch(`${base}/jobs/${encodeURIComponent(job.id)}/log`);
-    if (res.ok) pre.textContent = await res.text();
-  } catch (err) {
-    /* 拉不到全文就保持展示 log_tail */
+  logPres.set(job.id, pre);
+  refreshLogs();
+}
+
+// 展开的日志单独喂:每轮拉一次全量日志只换 pre 的文本,卡片本体不动;
+// 本来就在底部就跟住底部,往上翻着读也不被拽走
+async function refreshLogs() {
+  if (!logPres.size) return;
+  const byId = new Map(jobsList.map((j) => [j.id, j]));
+  for (const [id, pre] of [...logPres]) {
+    const job = byId.get(id);
+    if (!job) {
+      pre.remove();
+      logPres.delete(id);
+      openLogs.delete(id);
+      continue;
+    }
+    let text = null;
+    try {
+      const base = await getBase();
+      const res = await fetch(`${base}/jobs/${encodeURIComponent(id)}/log`);
+      if (res.ok) text = await res.text();
+    } catch {
+      /* 拉不到全文就退回展示 log_tail */
+    }
+    if (text === null) text = job.log_tail || "";
+    if (pre.textContent !== text) {
+      const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+      pre.textContent = text;
+      if (atBottom) pre.scrollTop = pre.scrollHeight;
+    }
   }
 }
 
