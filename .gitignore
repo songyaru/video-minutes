@@ -7,3 +7,5 @@ out/
 pipeline.env
 # 本地服务记住的任务表
 .server-state.json
+# server 递给 batch 复用的 yt-dlp 元数据
+.job-meta/

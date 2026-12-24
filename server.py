@@ -22,6 +22,7 @@ from common import HERE, env, load_env, read_json, sh, write_json
 
 STATE_FILE = os.path.join(HERE, ".server-state.json")
 LOG_DIR = os.path.join(HERE, ".job-logs")
+META_DIR = os.path.join(HERE, ".job-meta")
 TRASH_DIR = os.path.expanduser("~/video-minutes/.trash")
 STAGES = ["fetch", "frames", "asr", "vlm", "report"]
 STAGE_CN = {"fetch": "取片", "frames": "抽帧", "asr": "转写", "vlm": "视觉纪要", "report": "汇总"}
@@ -84,6 +85,17 @@ class Store:
             self.jobs = [j for j in self.jobs if j["id"] != job_id]
             self.save()
         trash_job(job_id, (job or {}).get("work"), job)
+
+    def replace(self, job):
+        """同 URL 重提时原地替换旧记录,任务表里不留同 id 的第二条。"""
+        with self.lock:
+            for i, j in enumerate(self.jobs):
+                if j["id"] == job["id"]:
+                    self.jobs[i] = job
+                    break
+            else:
+                self.jobs.insert(0, job)
+            self.save()
 
     def reset(self, job_id):
         """重试前把任务记录复位成刚入队的样子,进度条与报错不带到下一轮。"""
@@ -260,6 +272,32 @@ def kill_job(job_id):
     return True
 
 
+def reconcile_stale_jobs():
+    """启动对账:上一轮进程留下的 queued/running 记录,拿 pid 核实——
+    活着且 args 真是 batch.py 就杀进程组(pid 可能已被复用,ps 核对一下),
+    无论死活一律标 error,重试/删除通道重新接上。"""
+    for job in list(store.jobs):
+        if job.get("status") not in ("queued", "running"):
+            continue
+        pid = job.get("pid")
+        if pid:
+            try:
+                out = subprocess.run(
+                    ["ps", "-p", str(pid), "-o", "args="], capture_output=True, text=True, timeout=5
+                ).stdout
+                if "batch.py" in out:
+                    os.killpg(os.getpgid(pid), 15)
+            except (subprocess.SubprocessError, OSError, ValueError):
+                pass
+        store.update(
+            job["id"],
+            status="error",
+            message="服务重启过,任务被对账停掉,可重试或删除",
+            finished_at=time.time(),
+            pid=None,
+        )
+
+
 def inside(root, path):
     """目录穿越防护:规范化后必须仍在 root 之内。"""
     root = os.path.realpath(root)
@@ -337,12 +375,23 @@ def list_minutes(limit=60):
     return rows[:limit]
 
 
+def fetch_meta(url):
+    """yt-dlp 元数据抓取:cookie 与超时口径和 fetch.py/batch.py 对齐。"""
+    pre = ["yt-dlp", "-j", "--no-playlist"]
+    if env("VM_COOKIES"):
+        pre += ["--cookies", env("VM_COOKIES")]
+    return json.loads(sh(pre + [url], timeout=60).stdout.decode())
+
+
 def worker(job):
     url = job["url"]
     job_id = job["id"]
+    # 刚入队就被取消的:worker 线程可能还没跑到 Popen
+    if (store.get(job_id) or {}).get("status") == "canceled":
+        return
     store.update(job_id, status="running", message="取元数据…", started_at=time.time())
     try:
-        meta = json.loads(sh(["yt-dlp", "-j", "--no-playlist", url]).stdout.decode())
+        meta = fetch_meta(url)
     except SystemExit as err:
         store.update(job_id, status="error", message=f"取元数据失败: {err}")
         return
@@ -358,7 +407,13 @@ def worker(job):
         video_id=vid,
     )
 
-    cmd = [sys.executable, os.path.join(HERE, "batch.py"), url]
+    # 抓到的元数据递给 batch/fetch 复用,同一条视频不再抓三遍
+    os.makedirs(META_DIR, exist_ok=True)
+    meta_path = os.path.join(META_DIR, job_id + ".json")
+    write_json(meta_path, meta)
+    if (store.get(job_id) or {}).get("status") == "canceled":
+        return
+    cmd = [sys.executable, os.path.join(HERE, "batch.py"), url, "--meta", meta_path]
     env_extra = {k: str(v) for k, v in (store.config.get("overrides") or {}).items() if v}
     merged = dict(os.environ)
     # launchd/nohup 起的裸环境 PATH 很窄,补上常见工具落点(yt-dlp 在 ~/.local/bin)
@@ -423,6 +478,10 @@ def worker(job):
     with procs_lock:
         procs.pop(job_id, None)
     log_fh.close()
+    try:
+        os.remove(meta_path)
+    except OSError:
+        pass
     if (store.get(job_id) or {}).get("status") == "canceled":
         return
 
@@ -538,6 +597,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_job()
         if route.startswith("/jobs/") and route.endswith("/retry"):
             return self._post_retry(route[len("/jobs/") : -len("/retry")])
+        if route.startswith("/jobs/") and route.endswith("/cancel"):
+            return self._post_cancel(route[len("/jobs/") : -len("/cancel")])
         if route == "/config":
             return self._post_config()
         if route.startswith("/trash/") and route.endswith("/restore"):
@@ -610,20 +671,34 @@ class Handler(BaseHTTPRequestHandler):
             "created_at": time.time(),
             "started_at": 0.0,
         }
-        store.add(job)
+        if existing:
+            # 同 id 原地替换,不留第二条记录
+            store.replace(job)
+        else:
+            store.add(job)
         threading.Thread(target=runner_once, args=(job_id,), daemon=True).start()
         self._json({"id": job_id, "job": job})
 
+    def _post_cancel(self, job_id):
+        """取消在跑/排队的任务:杀进程、标 canceled,记录与产物目录都留着。
+        之后可重试(续跑)也可删除(进回收站)。"""
+        job = store.get(job_id)
+        if not job:
+            return self._json({"error": "没有这个任务"}, 404)
+        if job["status"] not in ("queued", "running"):
+            return self._json({"error": "这条不在跑"}, 400)
+        kill_job(job_id)
+        store.update(job_id, status="canceled", message="已取消", finished_at=time.time())
+        self._json({"ok": True, "job": store.get(job_id)})
+
     def _post_retry(self, job_id):
-        """失败的任务原地址重新排队;先清掉上次留下的半成品,免得断点续跑误判进度。"""
+        """失败/已取消的任务原地址重新排队。不删产物:batch.py 按
+        "文件在且口径对"续跑,只补缺的部分;补不回来由用户决定删除重生成。"""
         job = store.get(job_id)
         if not job:
             return self._json({"error": "没有这个任务"}, 404)
         if job["status"] in ("queued", "running"):
             return self._json({"error": "这条已经在跑了"}, 400)
-        work = job.get("work")
-        if work and os.path.isdir(work):
-            shutil.rmtree(work, ignore_errors=True)
         try:
             os.remove(os.path.join(LOG_DIR, job_id + ".log"))
         except OSError:
@@ -715,6 +790,7 @@ def main():
 
     root = work_root()
     os.makedirs(root, exist_ok=True)
+    reconcile_stale_jobs()
     for tool in ("yt-dlp", "ffmpeg"):
         if not shutil.which(tool):
             print(f"警告: 找不到 {tool},先跑 install.sh 或手动安装", flush=True)
