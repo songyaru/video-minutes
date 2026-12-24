@@ -25,6 +25,7 @@ async function init() {
   if (tab && tab.url && /^https?:/.test(tab.url)) {
     $("url").placeholder = tab.title ? `${tab.title}` : tab.url;
     $("url").dataset.tabUrl = tab.url;
+    $("url").dataset.tabTitle = tab.title || tab.url;
     $("page").textContent = hostOf(tab.url);
   }
 
@@ -158,8 +159,8 @@ function jobCard(job) {
   if (mName && !active) actions.appendChild(link("打开纪要", `${BASE}/file/${encodeURIComponent(mName)}/minutes.html`));
   if (mName && !active) actions.appendChild(button("下载", () => downloadMinutes(job)));
   if (job.log_tail) actions.appendChild(button("看日志", () => toggleLog(card, job)));
-  if (job.status === "error") actions.appendChild(button("重试", () => retryJob(job)));
-  actions.appendChild(button(active ? "取消" : "删除", () => removeJob(job)));
+  if (job.status === "error" || job.status === "canceled") actions.appendChild(button("重试", () => retryJob(job)));
+  actions.appendChild(button(active ? "取消" : "删除", () => (active ? cancelJob(job) : removeJob(job))));
   card.appendChild(actions);
   if (openLogs.has(job.id) && job.log_tail) {
     const pre = document.createElement("pre");
@@ -262,6 +263,16 @@ async function retryJob(job) {
   }
 }
 
+// 取消只停进程标状态;产物与记录都留着,之后可重试(续跑)可删除(进回收站)
+async function cancelJob(job) {
+  try {
+    await api("/jobs/" + job.id + "/cancel", { method: "POST" });
+    refresh();
+  } catch (err) {
+    alert("取消失败: " + err.message);
+  }
+}
+
 $("clearJobs").onclick = async () => {
   if (!confirm("清空所有已结束的任务?产物文件会移进回收站(.trash),可找回。")) return;
   try {
@@ -357,7 +368,7 @@ $("go").onclick = async () => {
   if (!url || !/^https?:/.test(url)) return alert("先填一个视频地址");
   $("go").disabled = true;
   try {
-    await postJSON("/jobs", { url, title: $("page").textContent });
+    await postJSON("/jobs", { url, title: $("url").dataset.tabTitle || "" });
     $("url").value = "";
     await refresh();
   } catch (err) {

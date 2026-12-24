@@ -73,24 +73,33 @@ function badge() {
   });
 }
 
-const notifyTargets = new Map();
-
-chrome.notifications.onClicked.addListener((id) => {
-  const url = notifyTargets.get(id);
+// 通知目标存 storage 而不是内存 Map:service worker 休眠重启后点通知依然能打开
+chrome.notifications.onClicked.addListener(async (id) => {
+  const { vm_notify = {} } = await chrome.storage.local.get("vm_notify");
+  const url = vm_notify[id];
   if (!url) return;
-  notifyTargets.delete(id);
+  delete vm_notify[id];
+  await chrome.storage.local.set({ vm_notify });
   chrome.tabs.create({ url });
   chrome.notifications.clear(id);
 });
 
 function notify(title, message, htmlUrl) {
-  const id = String(Math.floor(Math.random() * 1e6));
-  if (htmlUrl) notifyTargets.set(id, htmlUrl);
-  chrome.notifications.create(id, {
-    type: "basic",
-    iconUrl: "icons/icon128.png",
-    title,
-    message: (message || "").slice(0, 200),
-    requireInteraction: false,
-  });
+  const id = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  const create = () =>
+    chrome.notifications.create(id, {
+      type: "basic",
+      iconUrl: "icons/icon128.png",
+      title,
+      message: (message || "").slice(0, 200),
+      requireInteraction: false,
+    });
+  if (htmlUrl) {
+    chrome.storage.local.get("vm_notify").then(({ vm_notify = {} }) => {
+      vm_notify[id] = htmlUrl;
+      chrome.storage.local.set({ vm_notify }).then(create);
+    });
+  } else {
+    create();
+  }
 }
