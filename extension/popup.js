@@ -119,6 +119,8 @@ function render(jobs) {
     }
     return;
   }
+  const leftover = box.querySelector(".empty");
+  if (leftover) leftover.remove();
   const seen = new Set();
   for (const item of jobs) {
     const key = item.id || "m:" + item.name;
@@ -129,8 +131,13 @@ function render(jobs) {
       // 数据没变:已有节点挪回原位即可,不重建
       box.appendChild(entry.node);
     } else {
-      const node = itemCard(item);
-      box.appendChild(node);
+      // 带 id 的是任务记录(孤儿任务/离线缓存):任务记录没有 name 字段,
+      // 走 itemCard 会按纪要条目找不到任务、落成一张空题纪要卡
+      const node = item.id ? jobCard(item) : itemCard(item);
+      // 重建必须顶掉旧节点:只 set 缓存不 remove,在飞任务每轮快照都变,
+      // 旧卡就一轮一张地堆在列表里
+      if (entry) entry.node.replaceWith(node);
+      else box.appendChild(node);
       cardCache.set(key, { node, snap: s });
     }
   }
